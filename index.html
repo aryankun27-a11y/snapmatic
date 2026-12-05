@@ -54,7 +54,7 @@
           </button>
           <span class="nav-dot" aria-hidden="true">/</span>
           <button type="button" class="nav-link" id="modeTogetherBtn" role="tab" aria-selected="false">
-            <span class="hand" aria-hidden="true">☞</span> together 2p
+            <span class="hand" aria-hidden="true">☞</span> <span class="hide-xs">together </span>2p
           </button>
           <button type="button" class="room-inline-btn is-hidden" id="togetherRoomPill">
             <span id="togetherRoomPillText">invite</span>
@@ -66,8 +66,8 @@
             <span id="privacyBadgeText">local only</span>
           </span>
           <button type="button" class="util-link" id="soundToggleBtn" aria-label="Toggle booth sounds">
-            <span id="soundIconOn">sound on</span>
-            <span id="soundIconOff" class="is-hidden">muted</span>
+            <span id="soundIconOn"><span class="hide-xs">sound on</span><span class="show-xs">sfx</span></span>
+            <span id="soundIconOff" class="is-hidden">mute</span>
           </button>
           <button type="button" class="util-link" id="galleryOpenBtn" aria-label="Open local gallery">
             gallery (<span id="galleryCount">0</span>)
@@ -105,7 +105,7 @@
             <div class="vf-hud-top">
               <div class="vf-counter">
                 <span class="status-dot is-ready" id="boothStatusLed"></span>
-                <span id="boothStatusText">ready</span>
+                <span class="vf-status-word" id="boothStatusText">ready</span>
                 <span class="vf-sep">·</span>
                 <span id="shotCounterDisplay">0 / 4</span>
                 <span id="statusLamp" class="is-hidden" aria-hidden="true"></span>
@@ -154,6 +154,16 @@
 
         <!-- RIGHT: LIVE PHYSICAL PAPER PHOTO STRIP PREVIEW -->
         <aside class="live-strip-column" aria-label="Live photo strip preview">
+          <!-- Clean 1-line action bar shown when tapping a filled frame on phones/touch -->
+          <div class="slot-action-bar is-hidden" id="mobileSlotActionBar">
+            <span class="slot-bar-label" id="slotBarLabel">frame #1</span>
+            <div class="slot-bar-btns">
+              <button type="button" class="slot-bar-btn" id="slotBarRetakeBtn">☞ retake</button>
+              <button type="button" class="slot-bar-btn" id="slotBarReplaceBtn">replace</button>
+              <button type="button" class="slot-bar-close" id="slotBarCloseBtn" aria-label="Close">×</button>
+            </div>
+          </div>
+
           <div class="live-paper-strip" id="livePaperStrip" data-layout="strip4">
             <div class="film-slots" id="filmSlotsContainer" aria-label="Photo strip frames"></div>
             <div class="paper-strip-chin">

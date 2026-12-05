@@ -759,6 +759,8 @@
     captureAbort: false,
     retakeSlotIndex: null,
     uploadTargetSlotIndex: null,
+    selectedSlotBarIndex: null,
+    userChoseSplit: false,
 
     // Studio Styling
     frameColorId: 'cream',
@@ -836,6 +838,7 @@
     'togetherRoomPill', 'togetherRoomPillText', 'viewfinderWrap', 'splitViewfinder',
     'localPane', 'localVideo', 'localPaneBadge', 'remotePane', 'remoteVideo', 'remotePaneBadge',
     'waitingFriendOverlay', 'waitingOpenInviteBtn', 'livePaperStrip', 'liveStripCaption',
+    'mobileSlotActionBar', 'slotBarLabel', 'slotBarRetakeBtn', 'slotBarReplaceBtn', 'slotBarCloseBtn',
     'activeLayoutLabel', 'activeTimerLabel', 'activeFilterLabel', 'activeSplitLabel', 'dockTogetherQuickBtn',
     'cameraFallback', 'fallbackMessage', 'retryCameraBtn', 'fallbackUploadBtn',
     'countdownOverlay', 'countdownNumber', 'countdownSub', 'flashOverlay',
@@ -1486,9 +1489,33 @@
     return thumb.toDataURL('image/jpeg', 0.72);
   }
 
+  function openSlotActionBar(slotIndex) {
+    if (!state.slots[slotIndex]) return;
+    if (state.selectedSlotBarIndex === slotIndex) {
+      closeSlotActionBar();
+      return;
+    }
+    state.selectedSlotBarIndex = slotIndex;
+    if (dom.slotBarLabel) dom.slotBarLabel.textContent = `frame #${slotIndex + 1}`;
+    if (dom.mobileSlotActionBar) dom.mobileSlotActionBar.classList.remove('is-hidden');
+    renderFilmTray();
+  }
+
+  function closeSlotActionBar() {
+    if (state.selectedSlotBarIndex === null) return;
+    state.selectedSlotBarIndex = null;
+    if (dom.mobileSlotActionBar) dom.mobileSlotActionBar.classList.add('is-hidden');
+    renderFilmTray();
+  }
+
   function renderFilmTray() {
     const cfg = getLayoutConfig();
     const filled = getFilledCount();
+
+    if (state.selectedSlotBarIndex !== null && !state.slots[state.selectedSlotBarIndex]) {
+      state.selectedSlotBarIndex = null;
+      if (dom.mobileSlotActionBar) dom.mobileSlotActionBar.classList.add('is-hidden');
+    }
 
     dom.shotCounterDisplay.textContent = `${filled} / ${cfg.count}`;
     dom.filmSlotsContainer.setAttribute('data-count', String(cfg.count));
@@ -1505,6 +1532,7 @@
       cell.className = 'film-slot';
       if (slot) cell.classList.add('is-filled');
       if (state.retakeSlotIndex === i) cell.classList.add('is-retaking');
+      if (state.selectedSlotBarIndex === i) cell.classList.add('is-selected-slot');
 
       const num = document.createElement('span');
       num.className = 'film-slot-num';
@@ -1518,6 +1546,10 @@
         img.style.filter = activeCssFilter;
         cell.appendChild(img);
 
+        // Tap filled slot body to toggle clean 1-line action bar (especially on phones)
+        cell.style.cursor = 'pointer';
+        cell.addEventListener('click', () => openSlotActionBar(i));
+
         const actions = document.createElement('div');
         actions.className = 'slot-overlay-actions';
 
@@ -1527,6 +1559,7 @@
         retakeBtn.textContent = 'retake';
         retakeBtn.addEventListener('click', (e) => {
           e.stopPropagation();
+          closeSlotActionBar();
           enterRetakeMode(i);
         });
 
@@ -1536,6 +1569,7 @@
         upBtn.textContent = 'file';
         upBtn.addEventListener('click', (e) => {
           e.stopPropagation();
+          closeSlotActionBar();
           state.uploadTargetSlotIndex = i;
           dom.slotFileInput.click();
         });
@@ -3366,6 +3400,11 @@
     }
     dom.togetherRoomPill.classList.toggle('is-hidden', nextMode !== 'together');
 
+    // On narrow phones, default Together 2P to Top/Bottom split so neither pane gets squished
+    if (nextMode === 'together' && window.innerWidth <= 600 && !state.userChoseSplit && state.splitStyle === 'side') {
+      setSplitStyle('stack', false);
+    }
+
     updateViewfinderAspectForMobile();
     updateTogetherBadges();
 
@@ -4482,11 +4521,32 @@
       }
     });
 
-    // Retake cancel & Film roll actions
+    // Retake cancel, mobile slot bar & Film roll actions
     dom.cancelRetakeBtn.addEventListener('click', clearRetakeMode);
+    if (dom.slotBarRetakeBtn) {
+      dom.slotBarRetakeBtn.addEventListener('click', () => {
+        const idx = state.selectedSlotBarIndex;
+        closeSlotActionBar();
+        if (idx !== null) enterRetakeMode(idx);
+      });
+    }
+    if (dom.slotBarReplaceBtn) {
+      dom.slotBarReplaceBtn.addEventListener('click', () => {
+        const idx = state.selectedSlotBarIndex;
+        closeSlotActionBar();
+        if (idx !== null) {
+          state.uploadTargetSlotIndex = idx;
+          dom.slotFileInput.click();
+        }
+      });
+    }
+    if (dom.slotBarCloseBtn) {
+      dom.slotBarCloseBtn.addEventListener('click', closeSlotActionBar);
+    }
     dom.clearRollBtn.addEventListener('click', () => {
       if (state.isCapturing) abortCapture();
       state.slots = [null, null, null, null];
+      closeSlotActionBar();
       clearRetakeMode();
       invalidateCanvasCache();
       renderFilmTray();
@@ -4539,13 +4599,17 @@
     dom.splitStyleGroup.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-split]');
       if (btn) {
+        state.userChoseSplit = true;
         setSplitStyle(btn.dataset.split);
         closeAllPopovers();
       }
     });
     dom.studioSplitSelector.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-studio-split]');
-      if (btn) setSplitStyle(btn.dataset.studioSplit);
+      if (btn) {
+        state.userChoseSplit = true;
+        setSplitStyle(btn.dataset.studioSplit);
+      }
     });
 
     // Studio Navigation & Export
@@ -4782,6 +4846,7 @@
         deleteSticker(state.selectedStickerId);
       } else if (e.key === 'Escape') {
         closeAllPopovers();
+        closeSlotActionBar();
         closeFlipbookModal();
         closeTogetherModal();
         closeGalleryDrawer();
