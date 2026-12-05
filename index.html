@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#288A3C" />
+  <meta name="description" content="snapmatic — minimal private online photo booth with direct peer-to-peer 2-person sessions and zero cloud storage." />
+  <title>snapmatic — photo booth</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,700;9..144,900&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+
+    <!-- ==================== VIEW 1: SINGLE-SCREEN MINIMAL BOOTH ==================== -->
+    <main class="booth-screen" id="boothView">
+
+      <!-- SLIM MINIMAL TOP BAR -->
+      <header class="top-bar">
+        <div class="brand-mark" aria-label="snapmatic">
+          <!-- Small, subtle hand-drawn yellow marker wordmark -->
+          <svg class="wordmark-svg" viewBox="0 0 248 44" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <!-- S -->
+            <path d="M24 12 C14 8, 6 14, 10 20 C14 26, 26 24, 24 32 C22 38, 10 38, 6 33" />
+            <!-- N -->
+            <path d="M36 36 L38 10 L54 34 L56 10" />
+            <!-- A -->
+            <path d="M66 36 L76 10 L86 36 M70 26 L82 25" />
+            <!-- P -->
+            <path d="M96 36 L97 10 C110 9, 114 16, 111 22 C108 27, 99 26, 97 26" />
+            <!-- M -->
+            <path d="M124 36 L127 11 L139 28 L150 11 L153 36" />
+            <!-- A -->
+            <path d="M162 36 L172 10 L182 36 M166 26 L178 25" />
+            <!-- T -->
+            <path d="M188 12 L208 11 M198 12 L197 36" />
+            <!-- I -->
+            <path d="M216 12 L216 36" />
+            <!-- C -->
+            <path d="M242 15 C234 9, 224 16, 224 24 C224 32, 234 38, 242 32" />
+          </svg>
+        </div>
+
+        <nav class="mode-nav" role="tablist" aria-label="Booth mode">
+          <button type="button" class="nav-link is-active" id="modeSoloBtn" role="tab" aria-selected="true">
+            <span class="hand" aria-hidden="true">☞</span> solo
+          </button>
+          <span class="nav-dot" aria-hidden="true">/</span>
+          <button type="button" class="nav-link" id="modeTogetherBtn" role="tab" aria-selected="false">
+            <span class="hand" aria-hidden="true">☞</span> together 2p
+          </button>
+          <button type="button" class="room-inline-btn is-hidden" id="togetherRoomPill">
+            <span id="togetherRoomPillText">invite</span>
+          </button>
+        </nav>
+
+        <div class="top-utils">
+          <span class="privacy-note" id="privacyBadge" title="All photos stay on your device or direct encrypted WebRTC P2P. Nothing is saved to any cloud.">
+            <span id="privacyBadgeText">local only</span>
+          </span>
+          <button type="button" class="util-link" id="soundToggleBtn" aria-label="Toggle booth sounds">
+            <span id="soundIconOn">sound on</span>
+            <span id="soundIconOff" class="is-hidden">muted</span>
+          </button>
+          <button type="button" class="util-link" id="galleryOpenBtn" aria-label="Open local gallery">
+            gallery (<span id="galleryCount">0</span>)
+          </button>
+        </div>
+      </header>
+
+      <!-- CENTER STAGE: VIEWFINDER + LIVE PAPER PHOTO STRIP SIDE-BY-SIDE -->
+      <section class="booth-stage" aria-label="Camera viewfinder and live photo strip">
+
+        <!-- LEFT: LIVE VIEWFINDER -->
+        <div class="viewfinder-column">
+          <div class="viewfinder-wrap" id="viewfinderWrap">
+            <div class="split-viewfinder" id="splitViewfinder" data-mode="solo" data-split="side">
+              <div class="cam-pane" id="localPane">
+                <video id="localVideo" class="cam-video is-mirrored" autoplay playsinline muted></video>
+                <span class="pane-badge" id="localPaneBadge">you</span>
+              </div>
+
+              <div class="cam-pane is-remote" id="remotePane">
+                <video id="remoteVideo" class="cam-video" autoplay playsinline muted></video>
+                <span class="pane-badge" id="remotePaneBadge">friend</span>
+
+                <div class="waiting-overlay" id="waitingFriendOverlay">
+                  <div class="waiting-card">
+                    <p class="waiting-title">waiting for friend</p>
+                    <p class="waiting-sub">direct encrypted p2p · nothing saved to cloud</p>
+                    <button type="button" class="btn-yellow btn-sm" id="waitingOpenInviteBtn">☞ invite / join</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Quiet HUD Overlay inside Viewfinder -->
+            <div class="vf-hud-top">
+              <div class="vf-counter">
+                <span class="status-dot is-ready" id="boothStatusLed"></span>
+                <span id="boothStatusText">ready</span>
+                <span class="vf-sep">·</span>
+                <span id="shotCounterDisplay">0 / 4</span>
+                <span id="statusLamp" class="is-hidden" aria-hidden="true"></span>
+              </div>
+
+              <div class="vf-cam-actions">
+                <button type="button" class="vf-text-btn" id="flipCamBtn" title="Switch Front / Back Camera">flip</button>
+                <button type="button" class="vf-text-btn is-active" id="mirrorToggleBtn" title="Toggle Selfie Mirror">mirror</button>
+                <button type="button" class="vf-text-btn" id="uploadPhotosBtn" title="Upload photos from device">upload</button>
+              </div>
+            </div>
+
+            <!-- Retake Mode Notice -->
+            <div class="retake-banner is-hidden" id="retakeBanner">
+              <span id="retakeBannerText">retaking frame #1</span>
+              <button type="button" class="retake-cancel-btn" id="cancelRetakeBtn">cancel</button>
+            </div>
+
+            <!-- Camera Unavailable / Upload Fallback -->
+            <div class="camera-fallback is-hidden" id="cameraFallback">
+              <div class="fallback-card">
+                <h3>camera unavailable</h3>
+                <p id="fallbackMessage">allow camera access to shoot live, or upload photos from your device.</p>
+                <div class="fallback-actions">
+                  <button type="button" class="btn-yellow btn-sm" id="retryCameraBtn">enable camera</button>
+                  <button type="button" class="btn-outline btn-sm" id="fallbackUploadBtn">upload photos</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Countdown Overlay -->
+            <div class="countdown-overlay is-hidden" id="countdownOverlay" aria-live="assertive">
+              <span class="countdown-number" id="countdownNumber">3</span>
+              <span class="countdown-sub" id="countdownSub">frame 1 of 4</span>
+            </div>
+
+            <!-- White Screen Flash -->
+            <div class="flash-overlay" id="flashOverlay" aria-hidden="true"></div>
+          </div>
+
+          <input type="file" id="photoFileInput" accept="image/*" multiple hidden />
+          <input type="file" id="slotFileInput" accept="image/*" hidden />
+        </div>
+
+        <!-- RIGHT: LIVE PHYSICAL PAPER PHOTO STRIP PREVIEW -->
+        <aside class="live-strip-column" aria-label="Live photo strip preview">
+          <div class="live-paper-strip" id="livePaperStrip" data-layout="strip4">
+            <div class="film-slots" id="filmSlotsContainer" aria-label="Photo strip frames"></div>
+            <div class="paper-strip-chin">
+              <span class="paper-chin-caption" id="liveStripCaption">snapmatic '26</span>
+            </div>
+          </div>
+
+          <div class="strip-footer-actions">
+            <button type="button" class="btn-yellow btn-sm strip-develop-btn" id="developStripBtn" disabled>
+              <span id="developBtnText">0 / 4 shots</span>
+            </button>
+            <button type="button" class="quiet-link" id="clearRollBtn">clear</button>
+          </div>
+        </aside>
+      </section>
+
+      <!-- MINIMAL SINGLE-ROW BOTTOM CONTROL DOCK -->
+      <footer class="control-dock" aria-label="Camera controls">
+        <div class="dock-inner">
+          <!-- Left Controls: Layout + Timer -->
+          <div class="dock-group dock-left">
+            <div class="popover-anchor">
+              <button type="button" class="dock-trigger" id="layoutPopoverBtn" data-popover-trigger="layoutPopover" aria-expanded="false">
+                <span class="dock-k">layout</span>
+                <span class="dock-v" id="activeLayoutLabel">4-strip</span>
+              </button>
+              <div class="dock-popover is-hidden" id="layoutPopover" role="menu">
+                <div class="popover-list" id="layoutSelector">
+                  <button type="button" class="pop-item is-active" data-layout="strip4"><span class="pop-hand">☞</span> 4-strip</button>
+                  <button type="button" class="pop-item" data-layout="strip3"><span class="pop-hand">☞</span> 3-strip</button>
+                  <button type="button" class="pop-item" data-layout="grid2x2"><span class="pop-hand">☞</span> 2×2 grid</button>
+                  <button type="button" class="pop-item" data-layout="polaroid"><span class="pop-hand">☞</span> polaroid</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="popover-anchor">
+              <button type="button" class="dock-trigger" id="timerPopoverBtn" data-popover-trigger="timerPopover" aria-expanded="false">
+                <span class="dock-k">timer</span>
+                <span class="dock-v" id="activeTimerLabel">3s auto</span>
+              </button>
+              <div class="dock-popover is-hidden" id="timerPopover" role="menu">
+                <div class="popover-list" id="timerSelector">
+                  <button type="button" class="pop-item is-active" data-timer="auto3"><span class="pop-hand">☞</span> 3s auto</button>
+                  <button type="button" class="pop-item" data-timer="auto5"><span class="pop-hand">☞</span> 5s auto</button>
+                  <button type="button" class="pop-item" data-timer="manual"><span class="pop-hand">☞</span> manual</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Center: Tactile Red Hardware Shutter Button -->
+          <div class="dock-shutter-wrap">
+            <button type="button" class="shutter-btn" id="shutterBtn" aria-label="Take photo">
+              <span class="shutter-ring">
+                <span class="shutter-core"></span>
+              </span>
+            </button>
+            <span class="shutter-caption" id="shutterLabel">start burst</span>
+            <span class="is-hidden" id="shutterHint"></span>
+          </div>
+
+          <!-- Right Controls: Filter + Together Split/Invite -->
+          <div class="dock-group dock-right">
+            <div class="popover-anchor">
+              <button type="button" class="dock-trigger" id="filterPopoverBtn" data-popover-trigger="filterPopover" aria-expanded="false">
+                <span class="dock-k">filter</span>
+                <span class="dock-v" id="activeFilterLabel">kodak warm</span>
+              </button>
+              <div class="dock-popover dock-popover-right is-hidden" id="filterPopover" role="menu">
+                <div class="filter-strip" id="boothFilterList" role="list"></div>
+              </div>
+            </div>
+
+            <!-- Visible in Together Mode: Split style popover + room modal -->
+            <div class="popover-anchor is-hidden" id="togetherControls">
+              <button type="button" class="dock-trigger" id="splitPopoverBtn" data-popover-trigger="splitPopover" aria-expanded="false">
+                <span class="dock-k">2p split</span>
+                <span class="dock-v" id="activeSplitLabel">side</span>
+              </button>
+              <div class="dock-popover dock-popover-right is-hidden" id="splitPopover" role="menu">
+                <div class="popover-list" id="splitStyleGroup">
+                  <button type="button" class="pop-item is-active" data-split="side"><span class="pop-hand">☞</span> side-by-side</button>
+                  <button type="button" class="pop-item" data-split="stack"><span class="pop-hand">☞</span> top / bottom</button>
+                  <button type="button" class="pop-item" data-split="alternate"><span class="pop-hand">☞</span> alternating</button>
+                </div>
+                <div class="popover-divider"></div>
+                <button type="button" class="pop-action-btn" id="openTogetherModalBtn">
+                  <span id="togetherModalBtnLabel">☞ invite / join</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Quick 2P trigger when in Solo Mode -->
+            <button type="button" class="dock-trigger" id="dockTogetherQuickBtn">
+              <span class="dock-k">booth</span>
+              <span class="dock-v">invite 2p</span>
+            </button>
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <!-- ==================== VIEW 2: MINIMAL DARKROOM STUDIO ==================== -->
+    <section class="studio-view is-hidden" id="studioView" aria-label="Customize photo strip">
+      <header class="top-bar studio-bar">
+        <div class="studio-bar-left">
+          <button type="button" class="nav-link" id="backToBoothBtn">← booth</button>
+          <span class="nav-dot" aria-hidden="true">/</span>
+          <button type="button" class="util-link" id="newSessionBtn">new roll</button>
+          <button type="button" class="util-link is-hidden" id="syncStyleBtn">☞ sync style</button>
+        </div>
+
+        <div class="studio-bar-right">
+          <button type="button" class="util-link" id="saveGalleryBtn">save local</button>
+          <button type="button" class="btn-outline btn-xs" id="shareStripBtn">
+            <span id="shareStripLabel">share</span>
+          </button>
+          <button type="button" class="btn-red btn-xs" id="downloadPngBtn">download png</button>
+        </div>
+      </header>
+
+      <div class="studio-workspace">
+        <!-- Strip Canvas Stage -->
+        <div class="studio-canvas-stage">
+          <div class="canvas-stage-inner">
+            <canvas id="stripCanvas" aria-label="Interactive photo strip editor"></canvas>
+          </div>
+          <p class="canvas-hint" id="canvasHint">tap a sticker to move, resize, or rotate</p>
+        </div>
+
+        <!-- Clean Minimal Inspector Panel -->
+        <aside class="studio-panel">
+          <div class="studio-tabs" role="tablist">
+            <button type="button" class="studio-tab is-active" data-studio-tab="frame" role="tab" aria-selected="true"><span class="tab-hand">☞</span> frame</button>
+            <button type="button" class="studio-tab" data-studio-tab="filter" role="tab" aria-selected="false"><span class="tab-hand">☞</span> filter</button>
+            <button type="button" class="studio-tab" data-studio-tab="stickers" role="tab" aria-selected="false"><span class="tab-hand">☞</span> stickers</button>
+            <button type="button" class="studio-tab" data-studio-tab="doodle" role="tab" aria-selected="false"><span class="tab-hand">☞</span> doodle</button>
+          </div>
+
+          <!-- TAB: FRAME -->
+          <div class="studio-tab-panel is-active" id="panel-frame">
+            <div class="tool-group">
+              <span class="tool-label">layout</span>
+              <div class="segmented-group" id="studioLayoutSelector">
+                <button type="button" class="seg-btn" data-studio-layout="strip4">4-strip</button>
+                <button type="button" class="seg-btn" data-studio-layout="strip3">3-strip</button>
+                <button type="button" class="seg-btn" data-studio-layout="grid2x2">2×2</button>
+                <button type="button" class="seg-btn" data-studio-layout="polaroid">polaroid</button>
+              </div>
+            </div>
+
+            <div class="tool-group is-hidden" id="studioTogetherSplitWrap">
+              <span class="tool-label">2-person framing</span>
+              <div class="segmented-group" id="studioSplitSelector">
+                <button type="button" class="seg-btn" data-studio-split="side">side</button>
+                <button type="button" class="seg-btn" data-studio-split="stack">stack</button>
+                <button type="button" class="seg-btn" data-studio-split="alternate">alternate</button>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <span class="tool-label">paper color</span>
+              <div class="swatch-grid" id="frameColorSwatches"></div>
+            </div>
+
+            <div class="tool-group">
+              <span class="tool-label">pattern</span>
+              <div class="pattern-grid" id="framePatternList"></div>
+            </div>
+
+            <div class="tool-group">
+              <label class="tool-label" for="captionInput">caption</label>
+              <input type="text" id="captionInput" class="minimal-input" maxlength="36" placeholder="add a caption..." value="snapmatic '26" />
+              <div class="segmented-group mt-8" id="captionFontSelector">
+                <button type="button" class="seg-btn is-active" data-font="typewriter">mono</button>
+                <button type="button" class="seg-btn" data-font="serif">serif</button>
+                <button type="button" class="seg-btn" data-font="handwritten">script</button>
+                <button type="button" class="seg-btn" data-font="stamp">bold</button>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <span class="tool-label">film finish</span>
+              <div class="toggle-list">
+                <label class="minimal-toggle">
+                  <input type="checkbox" id="dateStampToggle" checked />
+                  <span class="toggle-track"></span>
+                  <span>date stamp</span>
+                </label>
+                <label class="minimal-toggle">
+                  <input type="checkbox" id="grainToggle" checked />
+                  <span class="toggle-track"></span>
+                  <span>35mm grain</span>
+                </label>
+                <label class="minimal-toggle">
+                  <input type="checkbox" id="vignetteToggle" checked />
+                  <span class="toggle-track"></span>
+                  <span>subtle vignette</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB: FILTER -->
+          <div class="studio-tab-panel" id="panel-filter">
+            <div class="tool-group">
+              <span class="tool-label">film stock</span>
+              <div class="studio-filter-grid" id="studioFilterList"></div>
+            </div>
+
+            <div class="tool-group">
+              <div class="slider-header">
+                <span class="tool-label">intensity</span>
+                <span class="slider-value" id="filterStrengthValue">100%</span>
+              </div>
+              <input type="range" id="filterStrengthSlider" class="minimal-range" min="0" max="100" value="100" />
+            </div>
+          </div>
+
+          <!-- TAB: STICKERS -->
+          <div class="studio-tab-panel" id="panel-stickers">
+            <div class="tool-group">
+              <span class="tool-label">custom text stamp</span>
+              <div class="inline-form">
+                <input type="text" id="customStampInput" class="minimal-input" maxlength="16" placeholder="type a word..." />
+                <button type="button" class="btn-yellow btn-xs" id="addCustomStampBtn">add</button>
+              </div>
+            </div>
+
+            <div class="tool-group is-hidden" id="selectedStickerBar">
+              <span class="tool-label">selected</span>
+              <div class="mini-action-row">
+                <button type="button" class="btn-outline btn-xs" id="stickerBringFrontBtn">front</button>
+                <button type="button" class="btn-outline btn-xs" id="stickerDuplicateBtn">duplicate</button>
+                <button type="button" class="btn-red btn-xs" id="stickerDeleteBtn">delete</button>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <div class="tool-row-head">
+                <span class="tool-label">stickers</span>
+                <button type="button" class="quiet-link" id="clearStickersBtn">clear all</button>
+              </div>
+              <div class="sticker-grid" id="stickerGrid"></div>
+            </div>
+          </div>
+
+          <!-- TAB: DOODLE -->
+          <div class="studio-tab-panel" id="panel-doodle">
+            <div class="tool-group">
+              <label class="minimal-toggle">
+                <input type="checkbox" id="doodleActiveToggle" />
+                <span class="toggle-track"></span>
+                <span>marker drawing active</span>
+              </label>
+            </div>
+
+            <div class="tool-group">
+              <span class="tool-label">ink</span>
+              <div class="swatch-grid" id="doodleColorSwatches"></div>
+            </div>
+
+            <div class="tool-group">
+              <div class="slider-header">
+                <span class="tool-label">size</span>
+                <span class="slider-value" id="brushSizeValue">8px</span>
+              </div>
+              <input type="range" id="brushSizeSlider" class="minimal-range" min="3" max="26" value="8" />
+            </div>
+
+            <div class="tool-group">
+              <div class="mini-action-row">
+                <button type="button" class="btn-outline btn-xs" id="doodleUndoBtn">undo</button>
+                <button type="button" class="btn-red btn-xs" id="doodleClearBtn">clear</button>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </div>
+
+  <!-- ==================== PRINT-OUT DISPENSER REVEAL ==================== -->
+  <div class="print-reveal-overlay is-hidden" id="printRevealOverlay" role="dialog" aria-label="Printing photo strip">
+    <div class="dispenser-machine">
+      <div class="dispenser-label">printing strip</div>
+      <div class="dispenser-slot"></div>
+      <div class="dispenser-chute">
+        <img id="printRevealImg" class="dispenser-strip-img" alt="Printed photo strip" />
+      </div>
+      <p class="dispenser-skip-hint">tap anywhere to continue</p>
+    </div>
+  </div>
+
+  <!-- ==================== TOGETHER 2P MODAL ==================== -->
+  <div class="modal-backdrop is-hidden" id="togetherModal" role="dialog" aria-modal="true" aria-labelledby="togetherModalTitle">
+    <div class="minimal-modal">
+      <div class="modal-header">
+        <div>
+          <h2 id="togetherModalTitle">together 2p</h2>
+          <p class="modal-subtitle">direct encrypted webrtc · nothing saved to cloud</p>
+        </div>
+        <button type="button" class="modal-close-btn" id="closeTogetherModalBtn" aria-label="Close">×</button>
+      </div>
+
+      <div class="peer-connected-view is-hidden" id="peerConnectedView">
+        <div class="connected-card">
+          <span class="connected-badge">p2p connected</span>
+          <p class="connected-room" id="connectedRoomLabel">room: ------</p>
+          <p class="connected-meta" id="connectedMethodLabel">direct encrypted stream · zero cloud storage</p>
+          <button type="button" class="btn-red btn-sm" id="disconnectPeerBtn">leave room</button>
+        </div>
+      </div>
+
+      <div class="peer-setup-view" id="peerSetupView">
+        <div class="modal-tabs" role="tablist">
+          <button type="button" class="modal-tab is-active" data-conn-tab="instant">room code</button>
+          <button type="button" class="modal-tab" data-conn-tab="manual">zero-server manual</button>
+        </div>
+
+        <div class="conn-panel is-active" id="connTab-instant">
+          <div class="notice-box is-hidden" id="peerJsUnavailableNotice">
+            room broker unavailable offline — switch to zero-server manual to pair directly.
+          </div>
+
+          <div class="conn-block">
+            <span class="tool-label">host a booth</span>
+            <button type="button" class="btn-yellow btn-sm" id="createRoomBtn">☞ create room</button>
+
+            <div class="host-room-box is-hidden" id="hostRoomBox">
+              <div class="room-code-display">
+                <span class="room-code-label">code</span>
+                <strong id="hostRoomCodeDisplay">------</strong>
+              </div>
+              <div class="room-share-actions">
+                <button type="button" class="btn-outline btn-xs" id="copyRoomCodeBtn">copy code</button>
+                <button type="button" class="btn-outline btn-xs" id="copyInviteLinkBtn">copy link</button>
+                <button type="button" class="btn-yellow btn-xs" id="nativeShareLinkBtn">share link</button>
+              </div>
+              <p class="conn-status" id="hostWaitingStatus">waiting for friend…</p>
+            </div>
+          </div>
+
+          <div class="conn-divider"><span>or</span></div>
+
+          <div class="conn-block">
+            <span class="tool-label">join a friend</span>
+            <div class="inline-form">
+              <input type="text" id="joinCodeInput" class="minimal-input code-input" maxlength="12" placeholder="enter 6-char code" autocomplete="off" />
+              <button type="button" class="btn-red btn-sm" id="joinRoomBtn">join</button>
+            </div>
+            <p class="conn-status" id="joinStatusMsg"></p>
+          </div>
+        </div>
+
+        <div class="conn-panel" id="connTab-manual">
+          <div class="conn-block">
+            <span class="tool-label">host — step 1</span>
+            <button type="button" class="btn-yellow btn-xs" id="manualHostBtn">generate invite code</button>
+
+            <div class="manual-block is-hidden" id="manualOfferSection">
+              <label class="tool-label" for="manualOfferOutput">send to friend</label>
+              <div class="code-copy-row">
+                <textarea id="manualOfferOutput" class="minimal-textarea" rows="3" readonly></textarea>
+                <button type="button" class="btn-outline btn-xs" id="copyManualOfferBtn">copy</button>
+              </div>
+              <label class="tool-label mt-8" for="manualAnswerInput">paste friend's reply</label>
+              <div class="inline-form">
+                <input type="text" id="manualAnswerInput" class="minimal-input" placeholder="reply code..." />
+                <button type="button" class="btn-red btn-xs" id="manualApplyAnswerBtn">connect</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="conn-divider"><span>or</span></div>
+
+          <div class="conn-block">
+            <span class="tool-label">friend — step 2</span>
+            <div class="inline-form">
+              <input type="text" id="manualGuestOfferInput" class="minimal-input" placeholder="paste host invite code..." />
+              <button type="button" class="btn-yellow btn-xs" id="manualCreateAnswerBtn">create reply</button>
+            </div>
+            <div class="manual-block is-hidden" id="manualAnswerSection">
+              <label class="tool-label mt-8" for="manualAnswerOutput">send reply back to host</label>
+              <div class="code-copy-row">
+                <textarea id="manualAnswerOutput" class="minimal-textarea" rows="3" readonly></textarea>
+                <button type="button" class="btn-outline btn-xs" id="copyManualAnswerBtn">copy</button>
+              </div>
+            </div>
+          </div>
+
+          <p class="conn-status" id="manualStatusMsg"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== LOCAL GALLERY DRAWER ==================== -->
+  <div class="drawer-backdrop is-hidden" id="galleryBackdrop"></div>
+  <aside class="gallery-drawer is-hidden" id="galleryDrawer" aria-label="Local gallery">
+    <div class="drawer-header">
+      <div>
+        <h2>local gallery</h2>
+        <p class="drawer-sub">stored only in this browser</p>
+      </div>
+      <div class="drawer-header-actions">
+        <button type="button" class="quiet-link" id="clearGalleryBtn">clear all</button>
+        <button type="button" class="modal-close-btn" id="closeGalleryBtn" aria-label="Close">×</button>
+      </div>
+    </div>
+    <div class="drawer-body">
+      <div class="gallery-empty" id="galleryEmpty">
+        <p>no strips saved yet</p>
+        <small>downloaded or saved strips stay right here locally.</small>
+      </div>
+      <div class="gallery-grid" id="galleryGrid"></div>
+    </div>
+  </aside>
+
+  <!-- ==================== GALLERY LIGHTBOX ==================== -->
+  <div class="modal-backdrop is-hidden" id="galleryLightbox" role="dialog" aria-modal="true" aria-label="Strip preview">
+    <div class="lightbox-card">
+      <button type="button" class="lightbox-close" id="lightboxCloseBtn" aria-label="Close">×</button>
+      <img id="lightboxImg" class="lightbox-img" alt="Saved photo strip" />
+      <div class="lightbox-footer">
+        <span id="lightboxMeta" class="lightbox-meta"></span>
+        <div class="lightbox-actions">
+          <button type="button" class="quiet-link" id="lightboxDeleteBtn">delete</button>
+          <button type="button" class="btn-outline btn-xs" id="lightboxShareBtn">share</button>
+          <button type="button" class="btn-red btn-xs" id="lightboxDownloadBtn">download</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TOASTS ==================== -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+</body>
+</html>
