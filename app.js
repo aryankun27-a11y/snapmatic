@@ -9,9 +9,37 @@
 
   /* ==================== CONSTANTS & CATALOGS ==================== */
   const GALLERY_STORAGE_KEY = 'snapmatic_local_gallery_v1';
-  const MAX_GALLERY_ITEMS = 12;
+  const IDB_NAME = 'snapmatic_local_db_v1';
+  const IDB_STORE = 'strips';
+  const MAX_GALLERY_ITEMS = 30;
   const PEER_PREFIX = 'snapmatic-v1-';
   const CHUNK_SIZE = 16000;
+
+  const POSE_PROMPTS_SOLO = [
+    'big smile',
+    'peace sign',
+    'candid laugh',
+    'serious album cover',
+    'look away',
+    'chin rest',
+    'hand heart',
+    'act surprised',
+    'cool stare',
+    'wink'
+  ];
+
+  const POSE_PROMPTS_2P = [
+    'peace signs',
+    'look at each other',
+    'act surprised',
+    'serious album cover',
+    'make a heart together',
+    'funny face',
+    'back to back',
+    'big laugh',
+    'wave to camera',
+    'point at your friend'
+  ];
 
   const ICE_SERVERS = [
     { urls: 'stun:stun.l.google.com:19302' },
@@ -711,6 +739,8 @@
     timerMode: 'auto3', // 'auto3' | 'auto5' | 'manual'
     filterId: 'kodak',
     filterStrength: 100,
+    exposure: 0, // -35 to +45
+    posePromptsEnabled: false,
 
     // Camera & Audio
     soundEnabled: true,
@@ -720,6 +750,8 @@
     remoteStream: null,
     placeholderStream: null,
     cameraReady: false,
+    micEnabled: false,
+    micStream: null,
 
     // Capture State
     slots: [null, null, null, null], // { id, local: HTMLCanvasElement, remote: HTMLCanvasElement|null, mode }
@@ -736,6 +768,7 @@
     showDateStamp: true,
     showGrain: true,
     showVignette: true,
+    showLightLeaks: false,
 
     // Stickers & Doodles
     stickers: [],
@@ -751,12 +784,15 @@
     baseDirty: true,
     grainTile: null,
     filteredCache: new Map(),
-    dragOp: null, // { type: 'move' | 'transform', sticker, startX, startY, origX, origY, origScale, origRot, startDist, startAngle }
+    dragOp: null,
+    activePointers: new Map(),
+    pinchOp: null,
 
-    // Print reveal timer
+    // Print reveal & video export
     printTimeoutId: null,
+    isRenderingVideo: false,
 
-    // Gallery
+    // Gallery (IndexedDB full-res PNGs)
     gallery: [],
     lightboxItemId: null,
 
@@ -766,12 +802,18 @@
       method: null, // 'peerjs' | 'manual'
       roomCode: null,
       isHost: false,
+      partnerPeerId: null,
+      lastRoomCode: null,
+      lastWasHost: false,
+      droppedRoom: false,
       peer: null,
       dataConn: null,
       mediaCall: null,
+      voiceCall: null,
       manualPc: null,
       manualDc: null,
-      incomingFrames: new Map() // transferId -> { slotIndex, total, chunks: [] }
+      manualSilentTrack: null,
+      incomingFrames: new Map()
     }
   };
 
@@ -787,25 +829,29 @@
     'activeLayoutLabel', 'activeTimerLabel', 'activeFilterLabel', 'activeSplitLabel', 'dockTogetherQuickBtn',
     'cameraFallback', 'fallbackMessage', 'retryCameraBtn', 'fallbackUploadBtn',
     'countdownOverlay', 'countdownNumber', 'countdownSub', 'flashOverlay',
-    'retakeBanner', 'retakeBannerText', 'cancelRetakeBtn', 'flipCamBtn', 'mirrorToggleBtn',
+    'retakeBanner', 'retakeBannerText', 'cancelRetakeBtn', 'micToggleBtn', 'remoteVoiceAudio', 'flipCamBtn', 'mirrorToggleBtn',
     'filmSlotsContainer', 'clearRollBtn', 'developStripBtn', 'developBtnText',
     'shutterBtn', 'shutterLabel', 'shutterHint', 'uploadPhotosBtn', 'photoFileInput', 'slotFileInput',
     'togetherControls', 'splitStyleGroup', 'openTogetherModalBtn', 'togetherModalBtnLabel',
-    'layoutSelector', 'timerSelector', 'boothFilterList',
+    'layoutSelector', 'timerSelector', 'posePromptToggle', 'posePromptState',
+    'boothFilterList', 'boothExposureSlider', 'boothExposureValue',
     'studioView', 'backToBoothBtn', 'newSessionBtn', 'syncStyleBtn',
-    'downloadPngBtn', 'shareStripBtn', 'shareStripLabel', 'saveGalleryBtn',
+    'exportPopoverBtn', 'exportPopover', 'downloadPngBtn', 'exportFlipbookBtn', 'exportPrintSheetBtn',
+    'shareStripBtn', 'shareStripLabel', 'saveGalleryBtn',
     'stripCanvas', 'canvasHint', 'studioLayoutSelector', 'studioTogetherSplitWrap', 'studioSplitSelector',
     'frameColorSwatches', 'framePatternList', 'captionInput', 'captionFontSelector',
-    'dateStampToggle', 'grainToggle', 'vignetteToggle',
+    'dateStampToggle', 'grainToggle', 'vignetteToggle', 'lightLeakToggle',
     'studioFilterList', 'filterStrengthSlider', 'filterStrengthValue',
+    'studioExposureSlider', 'studioExposureValue',
     'stickerGrid', 'customStampInput', 'addCustomStampBtn',
     'selectedStickerBar', 'stickerBringFrontBtn', 'stickerDuplicateBtn', 'stickerDeleteBtn', 'clearStickersBtn',
     'doodleActiveToggle', 'doodleColorSwatches', 'brushSizeSlider', 'brushSizeValue',
     'doodleUndoBtn', 'doodleClearBtn',
     'printRevealOverlay', 'printRevealImg',
     'togetherModal', 'closeTogetherModalBtn', 'peerConnectedView', 'connectedRoomLabel',
-    'connectedMethodLabel', 'disconnectPeerBtn', 'peerSetupView', 'peerJsUnavailableNotice',
-    'createRoomBtn', 'hostRoomBox', 'hostRoomCodeDisplay', 'copyRoomCodeBtn',
+    'connectedMethodLabel', 'disconnectPeerBtn', 'reconnectBanner', 'reconnectBannerText', 'reconnectPeerBtn',
+    'peerSetupView', 'peerJsUnavailableNotice',
+    'createRoomBtn', 'hostRoomBox', 'roomQrWrap', 'roomQrCanvas', 'hostRoomCodeDisplay', 'copyRoomCodeBtn',
     'copyInviteLinkBtn', 'nativeShareLinkBtn', 'hostWaitingStatus',
     'joinCodeInput', 'joinRoomBtn', 'joinStatusMsg',
     'manualHostBtn', 'manualOfferSection', 'manualOfferOutput', 'copyManualOfferBtn',
@@ -1308,7 +1354,16 @@
     }
   }
 
-  async function executeCaptureSequence({ fromRemote = false, timerMode = state.timerMode, retakeSlot = state.retakeSlotIndex } = {}) {
+  function pickShuffledPoses(count) {
+    const pool = (state.mode === 'together' ? POSE_PROMPTS_2P : POSE_PROMPTS_SOLO).slice();
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    return pool.slice(0, count);
+  }
+
+  async function executeCaptureSequence({ fromRemote = false, timerMode = state.timerMode, retakeSlot = state.retakeSlotIndex, poses = null } = {}) {
     if (state.isCapturing) {
       if (!fromRemote) abortCapture();
       return;
@@ -1317,11 +1372,12 @@
     SoundFX.unlock();
 
     if (!state.cameraReady && state.mode === 'solo') {
-      showToast('Enable your camera or tap Upload to add photos!');
+      showToast('enable your camera or tap upload to add photos');
       return;
     }
 
     const layoutCfg = getLayoutConfig();
+    const activePoses = poses || (state.posePromptsEnabled ? pickShuffledPoses(layoutCfg.count) : null);
 
     // Broadcast trigger to partner if we initiated it
     if (!fromRemote && state.mode === 'together' && state.p2p.connected) {
@@ -1330,7 +1386,8 @@
         timerMode,
         layout: state.layout,
         splitStyle: state.splitStyle,
-        retakeSlot
+        retakeSlot,
+        poses: activePoses
       });
     }
 
@@ -1343,7 +1400,7 @@
 
     state.isCapturing = true;
     state.captureAbort = false;
-    setBoothStatus('SHOOTING', 'busy');
+    setBoothStatus('shooting', 'busy');
     updateShutterCopy();
 
     try {
@@ -1352,7 +1409,8 @@
       // Case 1: Retake single slot
       if (retakeSlot !== null) {
         if (countdownSecs > 0) {
-          const ok = await runCountdown(countdownSecs, `RETAKING FRAME ${retakeSlot + 1}`);
+          const poseCue = activePoses && activePoses[0] ? ` · ${activePoses[0]}` : '';
+          const ok = await runCountdown(countdownSecs, `retaking #${retakeSlot + 1}${poseCue}`);
           if (!ok) return;
         }
         snapSlotNow(retakeSlot);
@@ -1366,7 +1424,9 @@
         if (nextIdx !== -1) {
           snapSlotNow(nextIdx);
           if (getFilledCount() >= layoutCfg.count) {
-            showToast('Roll complete! Tap "Develop Strip" to customize.');
+            showToast('roll complete — tap edit & print');
+          } else if (activePoses && activePoses[nextIdx + 1]) {
+            showToast(`next pose: ${activePoses[nextIdx + 1]}`);
           }
         }
         return;
@@ -1377,18 +1437,17 @@
         if (state.captureAbort) return;
         if (state.slots[i]) continue;
 
-        const ok = await runCountdown(countdownSecs, `FRAME ${i + 1} OF ${layoutCfg.count}`);
+        const poseCue = activePoses && activePoses[i] ? ` · ${activePoses[i]}` : '';
+        const ok = await runCountdown(countdownSecs, `frame ${i + 1} of ${layoutCfg.count}${poseCue}`);
         if (!ok || state.captureAbort) return;
 
         snapSlotNow(i);
 
-        // Brief breathing pause between shots so you see the flash settle
         if (i < layoutCfg.count - 1) {
           await sleep(650);
         }
       }
 
-      // Auto-develop after completing an auto-burst!
       if (!state.captureAbort && getFilledCount() >= layoutCfg.count) {
         await sleep(500);
         openPrintRevealAndStudio();
@@ -1398,7 +1457,7 @@
       state.captureAbort = false;
       dom.countdownOverlay.classList.add('is-hidden');
       setBoothStatus(
-        state.p2p.connected ? 'LINKED · P2P' : state.cameraReady ? 'READY' : 'UPLOAD MODE',
+        state.p2p.connected ? 'linked · p2p' : state.cameraReady ? 'ready' : 'upload mode',
         state.cameraReady || state.p2p.connected ? 'ready' : 'amber'
       );
       updateShutterCopy();
@@ -1426,7 +1485,7 @@
     }
     dom.filmSlotsContainer.innerHTML = '';
 
-    const activeCssFilter = getFilterConfig().css;
+    const activeCssFilter = getLiveCssFilter();
 
     for (let i = 0; i < cfg.count; i++) {
       const slot = state.slots[i];
@@ -1579,8 +1638,15 @@
     }
   }
 
+  function getLiveCssFilter() {
+    const base = getFilterConfig().css;
+    if (state.exposure === 0) return base;
+    const bright = `brightness(${(1 + state.exposure / 100).toFixed(2)})`;
+    return base === 'none' ? bright : `${base} ${bright}`;
+  }
+
   function getFilteredSlotCanvas(slot, slotIndex, w, h) {
-    const cacheKey = `${slot.id}_${slotIndex}_${state.splitStyle}_${state.filterId}_${state.filterStrength}_${w}x${h}`;
+    const cacheKey = `${slot.id}_${slotIndex}_${state.splitStyle}_${state.filterId}_${state.filterStrength}_${state.exposure}_${w}x${h}`;
     if (state.filteredCache.has(cacheKey)) {
       return state.filteredCache.get(cacheKey);
     }
@@ -1593,19 +1659,34 @@
 
     const filterCfg = getFilterConfig();
     const strength = state.filterStrength / 100;
+    const expMult = 1 + state.exposure / 100;
+    const needsGrade = (filterCfg.grade && strength > 0) || state.exposure !== 0;
 
-    if (filterCfg.grade && strength > 0) {
+    if (needsGrade) {
       const imgData = ctx.getImageData(0, 0, w, h);
       const data = imgData.data;
       const gradeFn = filterCfg.grade;
       for (let i = 0; i < data.length; i += 4) {
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        const [nr, ng, nb] = gradeFn(r, g, b);
-        data[i] = clampByte(r + (nr - r) * strength);
-        data[i + 1] = clampByte(g + (ng - g) * strength);
-        data[i + 2] = clampByte(b + (nb - b) * strength);
+        let r = data[i];
+        let g = data[i + 1];
+        let b = data[i + 2];
+
+        if (state.exposure !== 0) {
+          r = clampByte(r * expMult + (state.exposure > 0 ? state.exposure * 0.22 : 0));
+          g = clampByte(g * expMult + (state.exposure > 0 ? state.exposure * 0.22 : 0));
+          b = clampByte(b * expMult + (state.exposure > 0 ? state.exposure * 0.2 : 0));
+        }
+
+        if (gradeFn && strength > 0) {
+          const [nr, ng, nb] = gradeFn(r, g, b);
+          r = clampByte(r + (nr - r) * strength);
+          g = clampByte(g + (ng - g) * strength);
+          b = clampByte(b + (nb - b) * strength);
+        }
+
+        data[i] = r;
+        data[i + 1] = g;
+        data[i + 2] = b;
       }
       ctx.putImageData(imgData, 0, 0);
     }
@@ -1615,6 +1696,36 @@
     }
     state.filteredCache.set(cacheKey, c);
     return c;
+  }
+
+  function drawLightLeakOnRect(ctx, x, y, w, h, seedIdx) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.globalCompositeOperation = 'screen';
+
+    // Alternate organic edge flares per frame so it looks like real 35mm film
+    const fromLeft = seedIdx % 2 === 0;
+    const gx = fromLeft ? x + w * 0.06 : x + w * 0.94;
+    const gy = y + h * (0.28 + ((seedIdx * 0.23) % 0.45));
+    const rad = Math.max(w, h) * 0.72;
+
+    const flare = ctx.createRadialGradient(gx, gy, 0, gx, gy, rad);
+    flare.addColorStop(0, 'rgba(255, 112, 42, 0.52)');
+    flare.addColorStop(0.32, 'rgba(246, 176, 48, 0.28)');
+    flare.addColorStop(0.68, 'rgba(227, 41, 32, 0.1)');
+    flare.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = flare;
+    ctx.fillRect(x, y, w, h);
+
+    // Secondary soft warm edge streak
+    const edgeGrad = ctx.createLinearGradient(fromLeft ? x : x + w, y, fromLeft ? x + w * 0.36 : x + w * 0.64, y);
+    edgeGrad.addColorStop(0, 'rgba(255, 92, 36, 0.34)');
+    edgeGrad.addColorStop(1, 'rgba(255, 92, 36, 0)');
+    ctx.fillStyle = edgeGrad;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
   }
 
   function drawFramePattern(ctx, cfg, colorCfg) {
@@ -1756,6 +1867,11 @@
         ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
       }
 
+      // Optional 35mm film light leaks
+      if (state.showLightLeaks) {
+        drawLightLeakOnRect(ctx, rect.x, rect.y, rect.w, rect.h, idx);
+      }
+
       // Optional 35mm film grain
       if (state.showGrain && grainPattern) {
         ctx.globalAlpha = 0.65;
@@ -1874,14 +1990,14 @@
     ctx.translate(sticker.x, sticker.y);
     ctx.rotate(sticker.rotation);
 
-    ctx.strokeStyle = '#E8BE6E';
+    ctx.strokeStyle = '#F6EA28';
     ctx.lineWidth = 3;
     ctx.setLineDash([8, 6]);
     ctx.strokeRect(-hw, -hh, hw * 2, hh * 2);
     ctx.setLineDash([]);
 
-    // Top-right Delete Handle (red circle with X)
-    ctx.fillStyle = '#D63826';
+    // Top-right Delete Handle (pop red circle with X)
+    ctx.fillStyle = '#E32920';
     ctx.strokeStyle = '#FFFFFF';
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -1898,16 +2014,16 @@
     ctx.lineTo(hw - 7, -hh + 7);
     ctx.stroke();
 
-    // Bottom-right Scale & Rotate Handle (brass circle)
-    ctx.fillStyle = '#E8BE6E';
-    ctx.strokeStyle = '#1E1612';
+    // Bottom-right Scale & Rotate Handle (marker yellow circle)
+    ctx.fillStyle = '#F6EA28';
+    ctx.strokeStyle = '#122116';
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.arc(hw, hh, 19, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    ctx.strokeStyle = '#1E1612';
+    ctx.strokeStyle = '#122116';
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(hw - 6, hh - 6);
@@ -1979,12 +2095,59 @@
     return Math.abs(lx) <= hw && Math.abs(ly) <= hh;
   }
 
+  function getTwoPointerMetrics() {
+    const pts = Array.from(state.activePointers.values());
+    if (pts.length < 2) return null;
+    const [a, b] = pts;
+    return {
+      dist: Math.max(12, Math.hypot(b.x - a.x, b.y - a.y)),
+      angle: Math.atan2(b.y - a.y, b.x - a.x),
+      midX: (a.x + b.x) / 2,
+      midY: (a.y + b.y) / 2
+    };
+  }
+
   function handleCanvasPointerDown(ev) {
     ev.preventDefault();
-    dom.stripCanvas.setPointerCapture(ev.pointerId);
+    try { dom.stripCanvas.setPointerCapture(ev.pointerId); } catch (_) {}
     const pt = getCanvasCoords(ev);
+    state.activePointers.set(ev.pointerId, pt);
+
+    // Two-finger pinch-to-zoom & rotate on phones for stickers!
+    if (!state.doodleMode && state.activePointers.size === 2) {
+      let target = state.stickers.find((s) => s.id === state.selectedStickerId);
+      if (!target) {
+        const pts = Array.from(state.activePointers.values());
+        for (let i = state.stickers.length - 1; i >= 0; i--) {
+          if (pointHitsSticker(pts[0], state.stickers[i]) || pointHitsSticker(pts[1], state.stickers[i])) {
+            target = state.stickers[i];
+            state.selectedStickerId = target.id;
+            bringStickerToFront(target.id);
+            break;
+          }
+        }
+      }
+      if (target) {
+        const m = getTwoPointerMetrics();
+        state.dragOp = null;
+        state.pinchOp = {
+          sticker: target,
+          startDist: m.dist,
+          startAngle: m.angle,
+          startMidX: m.midX,
+          startMidY: m.midY,
+          origX: target.x,
+          origY: target.y,
+          origScale: target.scale,
+          origRot: target.rotation
+        };
+        renderStudioCanvas();
+      }
+      return;
+    }
 
     if (state.doodleMode) {
+      if (state.activePointers.size > 1) return;
       state.selectedStickerId = null;
       state.activeStroke = {
         color: state.doodleColor,
@@ -2046,9 +2209,25 @@
   }
 
   function handleCanvasPointerMove(ev) {
+    if (!state.activePointers.has(ev.pointerId)) return;
+    const pt = getCanvasCoords(ev);
+    state.activePointers.set(ev.pointerId, pt);
+
+    if (state.pinchOp && state.activePointers.size >= 2) {
+      ev.preventDefault();
+      const m = getTwoPointerMetrics();
+      const { sticker } = state.pinchOp;
+      const nextScale = state.pinchOp.origScale * (m.dist / state.pinchOp.startDist);
+      sticker.scale = Math.max(0.35, Math.min(3.5, nextScale));
+      sticker.rotation = state.pinchOp.origRot + (m.angle - state.pinchOp.startAngle);
+      sticker.x = state.pinchOp.origX + (m.midX - state.pinchOp.startMidX);
+      sticker.y = state.pinchOp.origY + (m.midY - state.pinchOp.startMidY);
+      renderStudioCanvas();
+      return;
+    }
+
     if (!state.activeStroke && !state.dragOp) return;
     ev.preventDefault();
-    const pt = getCanvasCoords(ev);
 
     if (state.activeStroke) {
       const pts = state.activeStroke.points;
@@ -2069,7 +2248,7 @@
         const curDist = Math.max(10, Math.hypot(pt.x - sticker.x, pt.y - sticker.y));
         const curAngle = Math.atan2(pt.y - sticker.y, pt.x - sticker.x);
         const nextScale = state.dragOp.origScale * (curDist / state.dragOp.startDist);
-        sticker.scale = Math.max(0.35, Math.min(3.2, nextScale));
+        sticker.scale = Math.max(0.35, Math.min(3.5, nextScale));
         sticker.rotation = state.dragOp.origRot + (curAngle - state.dragOp.startAngle);
       }
       renderStudioCanvas();
@@ -2077,15 +2256,21 @@
   }
 
   function handleCanvasPointerUp(ev) {
+    state.activePointers.delete(ev.pointerId);
     if (dom.stripCanvas.hasPointerCapture && dom.stripCanvas.hasPointerCapture(ev.pointerId)) {
-      dom.stripCanvas.releasePointerCapture(ev.pointerId);
+      try { dom.stripCanvas.releasePointerCapture(ev.pointerId); } catch (_) {}
     }
-    if (state.activeStroke) {
+    if (state.activePointers.size < 2) {
+      state.pinchOp = null;
+    }
+    if (state.activeStroke && state.activePointers.size === 0) {
       state.doodles.push(state.activeStroke);
       state.activeStroke = null;
       renderStudioCanvas();
     }
-    state.dragOp = null;
+    if (state.activePointers.size === 0) {
+      state.dragOp = null;
+    }
   }
 
   function addStickerToStrip(packId, customText = null) {
@@ -2236,107 +2421,467 @@
   }
 
   async function downloadCurrentStrip() {
+    closeAllPopovers();
     const canvas = createExportCanvas();
     const blob = await canvasToBlob(canvas, 'image/png');
     if (!blob) return;
     triggerDownloadBlob(blob, makeStripFilename());
-    saveCanvasToLocalGallery(canvas, false);
-    showToast('Downloaded high-res PNG & saved locally!');
+    await saveCanvasToLocalGallery(canvas, false);
+    showToast('downloaded full-res png & saved locally');
   }
 
   async function shareCurrentStrip() {
+    closeAllPopovers();
     const canvas = createExportCanvas();
     const blob = await canvasToBlob(canvas, 'image/png');
     if (!blob) return;
     const filename = makeStripFilename();
     const file = new File([blob], filename, { type: 'image/png' });
 
-    // Mobile native share sheet (saves straight to Camera Roll / WhatsApp / IG)
     if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
       try {
         await navigator.share({
           files: [file],
-          title: 'SNAPMATIC Photo Strip',
-          text: state.caption || 'Made in SNAPMATIC Retro Booth'
+          title: 'snapmatic photo strip',
+          text: state.caption || 'made in snapmatic'
         });
-        saveCanvasToLocalGallery(canvas, false);
+        await saveCanvasToLocalGallery(canvas, false);
         return;
       } catch (err) {
         if (err && err.name === 'AbortError') return;
       }
     }
 
-    // Desktop clipboard copy fallback
     if (navigator.clipboard && window.ClipboardItem) {
       try {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        saveCanvasToLocalGallery(canvas, false);
-        showToast('Strip image copied to clipboard!');
+        await saveCanvasToLocalGallery(canvas, false);
+        showToast('strip copied to clipboard');
         return;
-      } catch (_) {
-        // Fall through to download
-      }
+      } catch (_) {}
     }
 
     triggerDownloadBlob(blob, filename);
-    saveCanvasToLocalGallery(canvas, false);
-    showToast('Downloaded PNG (browser does not support direct share).');
+    await saveCanvasToLocalGallery(canvas, false);
+    showToast('downloaded full-res png');
   }
 
-  function loadLocalGallery() {
+  async function exportPrintSheet4x6() {
+    closeAllPopovers();
+    const stripCanvas = createExportCanvas();
+    const isTall = state.layout === 'strip4' || state.layout === 'strip3';
+
+    // Standard 300 DPI 4x6 inch sheet: portrait 1200x1800 for tall strips, landscape 1800x1200 for 2x2/polaroid
+    const sheet = document.createElement('canvas');
+    sheet.width = isTall ? 1200 : 1800;
+    sheet.height = isTall ? 1800 : 1200;
+    const ctx = sheet.getContext('2d');
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, sheet.width, sheet.height);
+
+    const halfW = sheet.width / 2;
+    const padX = 24;
+    const padY = 34;
+    const availW = halfW - padX * 2;
+    const availH = sheet.height - padY * 2;
+    const scale = Math.min(availW / stripCanvas.width, availH / stripCanvas.height);
+    const drawW = Math.round(stripCanvas.width * scale);
+    const drawH = Math.round(stripCanvas.height * scale);
+    const y = Math.round((sheet.height - drawH) / 2);
+
+    const leftX = Math.round((halfW - drawW) / 2);
+    const rightX = Math.round(halfW + (halfW - drawW) / 2);
+
+    // Subtle hairline print border around light strips so paper cuts cleanly
+    [leftX, rightX].forEach((xPos) => {
+      ctx.drawImage(stripCanvas, xPos, y, drawW, drawH);
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(xPos, y, drawW, drawH);
+    });
+
+    // Subtle center cut guide ticks at top & bottom for slicing into two real strips
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(halfW, 8);
+    ctx.lineTo(halfW, 32);
+    ctx.moveTo(halfW, sheet.height - 32);
+    ctx.lineTo(halfW, sheet.height - 8);
+    ctx.stroke();
+    ctx.restore();
+
+    const blob = await canvasToBlob(sheet, 'image/png');
+    if (!blob) return;
+    triggerDownloadBlob(blob, makeStripFilename().replace('.png', '-4x6-print.png'));
+    showToast('downloaded 4×6 dual-strip print sheet');
+  }
+
+  function pickSupportedVideoMime() {
+    if (typeof MediaRecorder === 'undefined') return null;
+    const candidates = [
+      'video/mp4;codecs=avc1.42E01E',
+      'video/mp4',
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm'
+    ];
+    for (const mime of candidates) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(mime)) {
+        return mime;
+      }
+    }
+    return '';
+  }
+
+  async function exportAnimatedFlipbook() {
+    closeAllPopovers();
+    if (state.isRenderingVideo) return;
+
+    const cfg = getLayoutConfig();
+    const activeSlots = [];
+    for (let i = 0; i < cfg.count; i++) {
+      if (state.slots[i]) activeSlots.push({ slot: state.slots[i], idx: i });
+    }
+    if (!activeSlots.length) {
+      showToast('capture at least 1 frame first');
+      return;
+    }
+
+    const mimeType = pickSupportedVideoMime();
+    if (mimeType === null || !HTMLCanvasElement.prototype.captureStream) {
+      showToast('video export is not supported in this browser — use download png');
+      return;
+    }
+
+    state.isRenderingVideo = true;
+    const prevBtnText = dom.exportFlipbookBtn.textContent;
+    dom.exportFlipbookBtn.disabled = true;
+    dom.exportFlipbookBtn.textContent = 'rendering…';
+    showToast('rendering animated flipbook video (~5s)…', 4000);
+
     try {
-      const raw = localStorage.getItem(GALLERY_STORAGE_KEY);
-      state.gallery = raw ? JSON.parse(raw) : [];
-      if (!Array.isArray(state.gallery)) state.gallery = [];
+      // Story-ready 9:16 vertical card (720x1280)
+      const W = 720;
+      const H = 1280;
+      const vidCanvas = document.createElement('canvas');
+      vidCanvas.width = W;
+      vidCanvas.height = H;
+      const ctx = vidCanvas.getContext('2d');
+
+      const colorCfg = getFrameColorConfig();
+      const cardX = 56;
+      const cardY = 120;
+      const cardW = W - 112;
+      const cardH = H - 240;
+      const photoPad = 36;
+      const photoW = cardW - photoPad * 2;
+      const photoH = Math.round(photoW * 1.18);
+      const photoX = cardX + photoPad;
+      const photoY = cardY + photoPad;
+
+      // Pre-render each filtered frame cleanly once so recording is locked at smooth 30fps
+      const renderedFrames = activeSlots.map(({ slot, idx }) => {
+        const fc = getFilteredSlotCanvas(slot, idx, photoW, photoH);
+        const frameBuf = document.createElement('canvas');
+        frameBuf.width = W;
+        frameBuf.height = H;
+        const fctx = frameBuf.getContext('2d');
+
+        // Kyoto green backdrop
+        fctx.fillStyle = '#288A3C';
+        fctx.fillRect(0, 0, W, H);
+
+        // Paper photo card with subtle shadow
+        fctx.save();
+        fctx.shadowColor = 'rgba(10, 42, 18, 0.38)';
+        fctx.shadowBlur = 32;
+        fctx.shadowOffsetY = 14;
+        fctx.fillStyle = colorCfg.bg;
+        fctx.fillRect(cardX, cardY, cardW, cardH);
+        fctx.restore();
+
+        // Subtle card pattern clip
+        fctx.save();
+        fctx.beginPath();
+        fctx.rect(cardX, cardY, cardW, cardH);
+        fctx.clip();
+        if (state.framePatternId === 'polka') {
+          fctx.fillStyle = colorCfg.polkaColor || colorCfg.alt;
+          for (let py = cardY + 14; py < cardY + cardH; py += 36) {
+            const off = (Math.floor(py / 36) % 2) * 18;
+            for (let px = cardX + 14 + off; px < cardX + cardW; px += 36) {
+              fctx.beginPath();
+              fctx.arc(px, py, 6.5, 0, Math.PI * 2);
+              fctx.fill();
+            }
+          }
+        }
+        fctx.restore();
+
+        // Photo rect
+        fctx.drawImage(fc, photoX, photoY, photoW, photoH);
+
+        if (state.showVignette) {
+          const vg = fctx.createRadialGradient(photoX + photoW / 2, photoY + photoH / 2, photoW * 0.34, photoX + photoW / 2, photoY + photoH / 2, photoH * 0.78);
+          vg.addColorStop(0, 'rgba(0,0,0,0)');
+          vg.addColorStop(1, 'rgba(12,6,4,0.42)');
+          fctx.fillStyle = vg;
+          fctx.fillRect(photoX, photoY, photoW, photoH);
+        }
+
+        if (state.showLightLeaks) {
+          drawLightLeakOnRect(fctx, photoX, photoY, photoW, photoH, idx);
+        }
+
+        if (state.showGrain) {
+          const gp = fctx.createPattern(getGrainTile(), 'repeat');
+          if (gp) {
+            fctx.globalAlpha = 0.55;
+            fctx.fillStyle = gp;
+            fctx.fillRect(photoX, photoY, photoW, photoH);
+            fctx.globalAlpha = 1;
+          }
+        }
+
+        // Frame index counter & LED date stamp
+        const retroDate = formatRetroDate();
+        if (state.showDateStamp) {
+          fctx.save();
+          fctx.font = '700 22px "Space Mono", monospace';
+          fctx.textAlign = 'right';
+          fctx.textBaseline = 'bottom';
+          fctx.shadowColor = 'rgba(255, 118, 24, 0.85)';
+          fctx.shadowBlur = 10;
+          fctx.fillStyle = '#FF8B38';
+          fctx.fillText(retroDate, photoX + photoW - 16, photoY + photoH - 14);
+          fctx.restore();
+        }
+
+        // Caption chin
+        const chinY = photoY + photoH;
+        const chinH = cardY + cardH - chinY;
+        const fontCfg = CAPTION_FONTS[state.captionFont] || CAPTION_FONTS.typewriter;
+        const cap = (state.caption || '').trim();
+        fctx.fillStyle = colorCfg.ink;
+        fctx.textAlign = 'center';
+        fctx.textBaseline = 'middle';
+        if (cap) {
+          fctx.font = fontCfg.css;
+          fctx.fillText(fontCfg.uppercase ? cap.toUpperCase() : cap, W / 2, chinY + chinH * 0.44, cardW - 60);
+        }
+        fctx.globalAlpha = 0.6;
+        fctx.font = '700 14px "Space Mono", monospace';
+        fctx.fillText(`0${idx + 1} / 0${activeSlots.length} · SNAPMATIC`, W / 2, chinY + chinH * 0.76);
+        fctx.globalAlpha = 1;
+
+        return frameBuf;
+      });
+
+      const stream = vidCanvas.captureStream(30);
+      const chunks = [];
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4500000 }) : new MediaRecorder(stream);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      const donePromise = new Promise((resolve) => {
+        recorder.onstop = resolve;
+      });
+
+      recorder.start();
+      const loops = activeSlots.length === 1 ? 4 : 3;
+      const frameHoldMs = 540;
+
+      for (let loop = 0; loop < loops; loop++) {
+        for (let f = 0; f < renderedFrames.length; f++) {
+          ctx.drawImage(renderedFrames[f], 0, 0);
+          await sleep(frameHoldMs);
+          // Brief crisp analog film-gate flash between cuts
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+          ctx.fillRect(photoX, photoY, photoW, photoH);
+          await sleep(60);
+        }
+      }
+
+      recorder.stop();
+      await donePromise;
+      stream.getTracks().forEach((t) => t.stop());
+
+      const outType = (chunks[0] && chunks[0].type) || mimeType || 'video/webm';
+      const ext = outType.includes('mp4') ? 'mp4' : 'webm';
+      const blob = new Blob(chunks, { type: outType });
+      const filename = makeStripFilename().replace('.png', `-flipbook.${ext}`);
+
+      const file = new File([blob], filename, { type: outType });
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: 'snapmatic flipbook' });
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+      }
+
+      triggerDownloadBlob(blob, filename);
+      showToast(`saved animated flipbook (.${ext})`);
+    } catch (_) {
+      showToast('could not render flipbook video in this browser');
+    } finally {
+      state.isRenderingVideo = false;
+      dom.exportFlipbookBtn.disabled = false;
+      dom.exportFlipbookBtn.textContent = prevBtnText;
+    }
+  }
+
+  /* ==================== FULL-RES LOCAL GALLERY (IndexedDB, ZERO CLOUD) ==================== */
+  const LocalGalleryDB = {
+    dbPromise: null,
+    open() {
+      if (this.dbPromise) return this.dbPromise;
+      this.dbPromise = new Promise((resolve, reject) => {
+        if (!window.indexedDB) {
+          reject(new Error('IndexedDB unavailable'));
+          return;
+        }
+        const req = window.indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = (ev) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      return this.dbPromise;
+    },
+    async getAll() {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).getAll();
+        req.onsuccess = () => {
+          const items = (req.result || []).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          resolve(items);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    },
+    async put(record) {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(record);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    },
+    async delete(id) {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    },
+    async clear() {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+  };
+
+  function revokeGalleryUrls(items) {
+    items.forEach((it) => {
+      if (it.previewUrl && it.previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(it.previewUrl);
+      }
+    });
+  }
+
+  async function loadLocalGallery() {
+    try {
+      // One-time seamless migration from legacy localStorage gallery if any
+      const legacyRaw = localStorage.getItem(GALLERY_STORAGE_KEY);
+      if (legacyRaw) {
+        try {
+          const legacyList = JSON.parse(legacyRaw);
+          if (Array.isArray(legacyList)) {
+            for (let i = 0; i < legacyList.length; i++) {
+              const old = legacyList[i];
+              if (old && old.dataUrl) {
+                const res = await fetch(old.dataUrl);
+                const blob = await res.blob();
+                await LocalGalleryDB.put({
+                  id: old.id || uid(),
+                  blob,
+                  caption: old.caption || 'snapmatic',
+                  layout: old.layout || '4-Strip',
+                  together: Boolean(old.together),
+                  createdAt: old.createdAt || formatRetroDate(),
+                  timestamp: Date.now() - i * 1000
+                });
+              }
+            }
+          }
+          localStorage.removeItem(GALLERY_STORAGE_KEY);
+        } catch (_) {}
+      }
+
+      const records = await LocalGalleryDB.getAll();
+      revokeGalleryUrls(state.gallery);
+      state.gallery = records.map((r) => ({
+        ...r,
+        previewUrl: r.blob ? URL.createObjectURL(r.blob) : r.dataUrl
+      }));
     } catch (_) {
       state.gallery = [];
     }
     renderGalleryUI();
   }
 
-  function persistLocalGallery() {
-    while (state.gallery.length > MAX_GALLERY_ITEMS) {
-      state.gallery.pop();
-    }
-    let saved = false;
-    while (!saved && state.gallery.length >= 0) {
-      try {
-        localStorage.setItem(GALLERY_STORAGE_KEY, JSON.stringify(state.gallery));
-        saved = true;
-      } catch (_) {
-        // Quota exceeded: drop oldest item and retry
-        if (state.gallery.length > 1) {
-          state.gallery.pop();
-        } else {
-          break;
-        }
-      }
-    }
-    renderGalleryUI();
-  }
+  async function saveCanvasToLocalGallery(sourceCanvas, notify = true) {
+    const blob = await canvasToBlob(sourceCanvas, 'image/png');
+    if (!blob) return;
 
-  function saveCanvasToLocalGallery(sourceCanvas, notify = true) {
-    // Store efficient local preview copy (max 960px tall JPEG) to keep localStorage lightweight
-    const maxH = 960;
-    const scale = Math.min(1, maxH / sourceCanvas.height);
-    const small = document.createElement('canvas');
-    small.width = Math.round(sourceCanvas.width * scale);
-    small.height = Math.round(sourceCanvas.height * scale);
-    small.getContext('2d').drawImage(sourceCanvas, 0, 0, small.width, small.height);
-
-    const dataUrl = small.toDataURL('image/jpeg', 0.8);
-    const entry = {
+    const record = {
       id: uid(),
-      dataUrl,
-      caption: (state.caption || 'SNAPMATIC').trim(),
+      blob,
+      caption: (state.caption || 'snapmatic').trim(),
       layout: getLayoutConfig().name,
       together: state.mode === 'together',
-      createdAt: formatRetroDate()
+      createdAt: formatRetroDate(),
+      timestamp: Date.now()
     };
 
-    state.gallery.unshift(entry);
-    persistLocalGallery();
-    if (notify) showToast('Saved to local browser gallery (zero cloud).');
+    const previewUrl = URL.createObjectURL(blob);
+    state.gallery.unshift({ ...record, previewUrl });
+
+    try {
+      await LocalGalleryDB.put(record);
+      // Cap at MAX_GALLERY_ITEMS full-res strips
+      while (state.gallery.length > MAX_GALLERY_ITEMS) {
+        const dropped = state.gallery.pop();
+        if (dropped) {
+          if (dropped.previewUrl && dropped.previewUrl.startsWith('blob:')) URL.revokeObjectURL(dropped.previewUrl);
+          await LocalGalleryDB.delete(dropped.id).catch(() => {});
+        }
+      }
+    } catch (_) {
+      // Keep in-memory fallback if browser blocks IndexedDB
+    }
+
+    renderGalleryUI();
+    if (notify) showToast('saved full-res png locally (zero cloud)');
   }
 
   function renderGalleryUI() {
@@ -2352,7 +2897,7 @@
       const wrap = document.createElement('div');
       wrap.className = 'gallery-thumb-wrap';
       const img = document.createElement('img');
-      img.src = item.dataUrl;
+      img.src = item.previewUrl || item.dataUrl;
       img.alt = item.caption || 'Photo strip';
       wrap.appendChild(img);
 
@@ -2360,10 +2905,10 @@
       meta.className = 'gallery-item-meta';
       const title = document.createElement('span');
       title.className = 'gallery-item-title';
-      title.textContent = item.caption || 'SNAPMATIC';
+      title.textContent = item.caption || 'snapmatic';
       const date = document.createElement('span');
       date.className = 'gallery-item-date';
-      date.textContent = `${item.layout}${item.together ? ' · 2P' : ''} · ${item.createdAt}`;
+      date.textContent = `${item.layout}${item.together ? ' · 2p' : ''} · ${item.createdAt}`;
       meta.append(title, date);
 
       btn.append(wrap, meta);
@@ -2386,8 +2931,8 @@
     const item = state.gallery.find((g) => g.id === itemId);
     if (!item) return;
     state.lightboxItemId = itemId;
-    dom.lightboxImg.src = item.dataUrl;
-    dom.lightboxMeta.textContent = `${item.layout}${item.together ? ' · Together' : ''} · ${item.createdAt}`;
+    dom.lightboxImg.src = item.previewUrl || item.dataUrl;
+    dom.lightboxMeta.textContent = `${item.layout}${item.together ? ' · 2p' : ''} · ${item.createdAt}`;
     dom.galleryLightbox.classList.remove('is-hidden');
   }
 
@@ -2468,23 +3013,170 @@
     dom.togetherRoomPill.classList.toggle('is-linked', linked);
     dom.togetherRoomPillText.textContent = linked
       ? `linked · ${state.p2p.roomCode || 'direct'}`
-      : state.p2p.roomCode
-        ? `room ${state.p2p.roomCode}`
-        : 'invite friend';
+      : state.p2p.droppedRoom && state.p2p.lastRoomCode
+        ? 'reconnect'
+        : state.p2p.roomCode
+          ? `room ${state.p2p.roomCode}`
+          : 'invite friend';
 
     dom.togetherModalBtnLabel.textContent = linked ? '☞ room info' : '☞ invite / join';
     dom.waitingFriendOverlay.classList.toggle('is-hidden', linked);
     dom.syncStyleBtn.classList.toggle('is-hidden', !linked);
+    dom.micToggleBtn.classList.toggle('is-hidden', !linked);
     dom.peerConnectedView.classList.toggle('is-hidden', !linked);
     dom.peerSetupView.classList.toggle('is-hidden', linked);
 
+    const showReconnect = !linked && state.p2p.droppedRoom && Boolean(state.p2p.lastRoomCode);
+    dom.reconnectBanner.classList.toggle('is-hidden', !showReconnect);
+    if (showReconnect) {
+      dom.reconnectBannerText.textContent = `disconnected · room ${state.p2p.lastRoomCode}`;
+    }
+
+    updateMicButtonUI();
+
     if (linked) {
-      dom.connectedRoomLabel.textContent = state.p2p.roomCode ? `Room Code: ${state.p2p.roomCode}` : 'Direct Zero-Server Session';
+      dom.connectedRoomLabel.textContent = state.p2p.roomCode ? `room: ${state.p2p.roomCode}` : 'direct zero-server session';
       dom.connectedMethodLabel.textContent =
         state.p2p.method === 'manual'
-          ? 'Zero-Server Manual WebRTC · Encrypted device-to-device'
-          : 'Encrypted Peer-to-Peer WebRTC · Nothing stored in any cloud';
-      setBoothStatus('LINKED · P2P', 'ready');
+          ? 'zero-server manual webrtc · encrypted device-to-device'
+          : 'encrypted peer-to-peer webrtc · zero cloud storage';
+      setBoothStatus('linked · p2p', 'ready');
+    }
+  }
+
+  function updateMicButtonUI() {
+    if (!dom.micToggleBtn) return;
+    dom.micToggleBtn.textContent = state.micEnabled ? 'mic live' : 'mic off';
+    dom.micToggleBtn.classList.toggle('is-mic-live', state.micEnabled);
+  }
+
+  function stopVoiceMic() {
+    if (state.micStream) {
+      state.micStream.getTracks().forEach((t) => t.stop());
+      state.micStream = null;
+    }
+    if (state.p2p.voiceCall) {
+      try { state.p2p.voiceCall.close(); } catch (_) {}
+      state.p2p.voiceCall = null;
+    }
+    if (dom.remoteVoiceAudio) {
+      dom.remoteVoiceAudio.srcObject = null;
+    }
+    state.micEnabled = false;
+    updateMicButtonUI();
+  }
+
+  function createSilentAudioTrack() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      const ctx = new AudioCtx();
+      const dst = ctx.createMediaStreamDestination();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      osc.connect(gain);
+      gain.connect(dst);
+      osc.start();
+      const track = dst.stream.getAudioTracks()[0];
+      track.enabled = false;
+      state.p2p.manualSilentTrack = track;
+      return track;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function toggleVoiceMic() {
+    if (!state.p2p.connected) return;
+    SoundFX.unlock();
+
+    // If mic already acquired, simply toggle track.enabled instantly
+    if (state.micStream) {
+      state.micEnabled = !state.micEnabled;
+      state.micStream.getAudioTracks().forEach((t) => {
+        t.enabled = state.micEnabled;
+      });
+      updateMicButtonUI();
+      showToast(state.micEnabled ? 'mic live with partner' : 'mic muted');
+      return;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast('microphone unavailable in this browser');
+      return;
+    }
+
+    try {
+      const micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false
+      });
+      state.micStream = micStream;
+      state.micEnabled = true;
+      updateMicButtonUI();
+
+      if (state.p2p.method === 'peerjs' && state.p2p.peer && state.p2p.partnerPeerId) {
+        const vCall = state.p2p.peer.call(state.p2p.partnerPeerId, micStream, { metadata: { kind: 'voice' } });
+        if (vCall) {
+          state.p2p.voiceCall = vCall;
+          vCall.on('stream', (remoteAudio) => {
+            dom.remoteVoiceAudio.srcObject = remoteAudio;
+            dom.remoteVoiceAudio.play().catch(() => {});
+          });
+        }
+      } else if (state.p2p.method === 'manual' && state.p2p.manualPc) {
+        const audioTrack = micStream.getAudioTracks()[0];
+        const sender = state.p2p.manualPc.getSenders().find((s) => s.track && s.track.kind === 'audio');
+        if (sender && audioTrack) {
+          await sender.replaceTrack(audioTrack);
+        }
+      }
+      showToast('mic live with partner');
+    } catch (_) {
+      state.micEnabled = false;
+      updateMicButtonUI();
+      showToast('microphone permission denied');
+    }
+  }
+
+  function renderRoomQrCode(text) {
+    if (!dom.roomQrCanvas || !dom.roomQrWrap) return;
+    if (typeof window.qrcode !== 'function' || !text) {
+      dom.roomQrWrap.classList.add('is-hidden');
+      return;
+    }
+    try {
+      const qr = window.qrcode(0, 'M');
+      qr.addData(text);
+      qr.make();
+      const count = qr.getModuleCount();
+      const canvas = dom.roomQrCanvas;
+      const size = 224;
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FAF8F2';
+      ctx.fillRect(0, 0, size, size);
+
+      const quiet = 2;
+      const cell = size / (count + quiet * 2);
+      ctx.fillStyle = '#122116';
+      for (let r = 0; r < count; r++) {
+        for (let c = 0; c < count; c++) {
+          if (qr.isDark(r, c)) {
+            ctx.fillRect(
+              Math.floor((c + quiet) * cell),
+              Math.floor((r + quiet) * cell),
+              Math.ceil(cell),
+              Math.ceil(cell)
+            );
+          }
+        }
+      }
+      dom.roomQrWrap.classList.remove('is-hidden');
+    } catch (_) {
+      dom.roomQrWrap.classList.add('is-hidden');
     }
   }
 
@@ -2509,12 +3201,16 @@
     state.p2p.connected = true;
     state.p2p.method = method;
     state.p2p.roomCode = roomCode;
+    state.p2p.droppedRoom = false;
+    if (method === 'peerjs' && roomCode) {
+      state.p2p.lastRoomCode = roomCode;
+      state.p2p.lastWasHost = state.p2p.isHost;
+    }
     updateTogetherBadges();
     closeTogetherModal();
     SoundFX.playBeep(true);
-    showToast('Friend joined via private P2P! Ready to shoot together.');
+    showToast('friend joined via private p2p');
 
-    // Share current booth layout & split
     sendPeerMessage({
       type: 'hello',
       layout: state.layout,
@@ -2590,8 +3286,19 @@
         executeCaptureSequence({
           fromRemote: true,
           timerMode: msg.timerMode || state.timerMode,
-          retakeSlot: msg.retakeSlot !== undefined ? msg.retakeSlot : null
+          retakeSlot: msg.retakeSlot !== undefined ? msg.retakeSlot : null,
+          poses: Array.isArray(msg.poses) ? msg.poses : null
         });
+        break;
+
+      case 'clear_roll':
+        if (state.isCapturing) abortCapture();
+        state.slots = [null, null, null, null];
+        clearRetakeMode();
+        invalidateCanvasCache();
+        renderFilmTray();
+        if (state.view === 'studio') switchView('booth');
+        showToast('partner cleared the film roll');
         break;
 
       case 'frame_start':
@@ -2640,30 +3347,65 @@
         break;
       }
 
-      case 'sync_style':
+      case 'sync_style': {
+        if (msg.layout && LAYOUTS[msg.layout]) setLayout(msg.layout, false);
+        if (msg.splitStyle) setSplitStyle(msg.splitStyle, false);
         if (msg.frameColorId) state.frameColorId = msg.frameColorId;
         if (msg.framePatternId) state.framePatternId = msg.framePatternId;
-        if (typeof msg.caption === 'string') state.caption = msg.caption;
+        if (typeof msg.caption === 'string') {
+          state.caption = msg.caption;
+          if (dom.liveStripCaption) dom.liveStripCaption.textContent = (state.caption || "snapmatic '26").toLowerCase();
+        }
         if (msg.captionFont) state.captionFont = msg.captionFont;
         if (msg.filterId) setFilter(msg.filterId);
         if (typeof msg.filterStrength === 'number') state.filterStrength = msg.filterStrength;
+        if (typeof msg.exposure === 'number') setExposure(msg.exposure);
         if (typeof msg.showDateStamp === 'boolean') state.showDateStamp = msg.showDateStamp;
         if (typeof msg.showGrain === 'boolean') state.showGrain = msg.showGrain;
         if (typeof msg.showVignette === 'boolean') state.showVignette = msg.showVignette;
+        if (typeof msg.showLightLeaks === 'boolean') state.showLightLeaks = msg.showLightLeaks;
+
+        const cfg = getLayoutConfig();
+        if (Array.isArray(msg.stickers)) {
+          state.stickers = msg.stickers.map((s) => ({
+            id: uid(),
+            packId: s.packId,
+            customText: s.customText || null,
+            w: s.w || 100,
+            h: s.h || 100,
+            x: (s.nx || 0.5) * cfg.width,
+            y: (s.ny || 0.5) * cfg.height,
+            scale: s.scale || 1,
+            rotation: s.rotation || 0
+          }));
+          state.selectedStickerId = null;
+        }
+        if (Array.isArray(msg.doodles)) {
+          state.doodles = msg.doodles.map((d) => ({
+            color: d.color,
+            size: d.size,
+            points: (d.pts || []).map(([nx, ny]) => ({ x: nx * cfg.width, y: ny * cfg.height }))
+          }));
+        }
+
         invalidateCanvasCache();
         syncStudioControlsUI();
         renderStudioCanvas();
-        showToast('Synced strip style from your partner!');
+        showToast('synced frame, stickers & doodles from partner');
         break;
+      }
 
       case 'bye':
-        disconnectPeer(false);
-        showToast('Your partner left the photo booth.');
+        state.p2p.droppedRoom = false;
+        state.p2p.lastRoomCode = null;
+        disconnectPeer(false, false);
+        showToast('partner left the booth');
         break;
     }
   }
 
   function cleanupP2PObjects() {
+    stopVoiceMic();
     if (state.p2p.mediaCall) {
       try { state.p2p.mediaCall.close(); } catch (_) {}
     }
@@ -2679,16 +3421,22 @@
     if (state.p2p.manualPc) {
       try { state.p2p.manualPc.close(); } catch (_) {}
     }
+    if (state.p2p.manualSilentTrack) {
+      try { state.p2p.manualSilentTrack.stop(); } catch (_) {}
+    }
 
     state.p2p.connected = false;
     state.p2p.method = null;
     state.p2p.roomCode = null;
     state.p2p.isHost = false;
+    state.p2p.partnerPeerId = null;
     state.p2p.peer = null;
     state.p2p.dataConn = null;
     state.p2p.mediaCall = null;
+    state.p2p.voiceCall = null;
     state.p2p.manualPc = null;
     state.p2p.manualDc = null;
+    state.p2p.manualSilentTrack = null;
     state.p2p.incomingFrames.clear();
 
     if (dom.remoteVideo) {
@@ -2697,23 +3445,43 @@
     state.remoteStream = null;
   }
 
-  function disconnectPeer(notifyRemote = true) {
+  function disconnectPeer(notifyRemote = true, unexpectedDrop = false) {
     if (notifyRemote && state.p2p.connected) {
       sendPeerMessage({ type: 'bye' });
     }
+    const hadRoom = state.p2p.lastRoomCode;
     cleanupP2PObjects();
+    if (unexpectedDrop && hadRoom) {
+      state.p2p.droppedRoom = true;
+    } else if (notifyRemote) {
+      state.p2p.droppedRoom = false;
+      state.p2p.lastRoomCode = null;
+    }
     dom.hostRoomBox.classList.add('is-hidden');
     dom.manualOfferSection.classList.add('is-hidden');
     dom.manualAnswerSection.classList.add('is-hidden');
     dom.joinStatusMsg.textContent = '';
     dom.manualStatusMsg.textContent = '';
     updateTogetherBadges();
-    if (state.cameraReady) setBoothStatus('READY', 'ready');
+    if (state.cameraReady) setBoothStatus('ready', 'ready');
+  }
+
+  function reconnectLastRoom() {
+    const code = state.p2p.lastRoomCode;
+    if (!code) return;
+    state.p2p.droppedRoom = false;
+    if (state.p2p.lastWasHost) {
+      hostInstantRoom(code);
+    } else {
+      dom.joinCodeInput.value = code;
+      joinInstantRoom(code);
+    }
   }
 
   /* ---- P2P Method 1: Instant Room Code (PeerJS Ephemeral Signaling) ---- */
   function wirePeerJsDataConn(conn, roomCode) {
     state.p2p.dataConn = conn;
+    state.p2p.partnerPeerId = conn.peer;
     conn.on('open', () => {
       onPeerLinkEstablished('peerjs', roomCode);
     });
@@ -2722,12 +3490,12 @@
     });
     conn.on('close', () => {
       if (state.p2p.connected) {
-        disconnectPeer(false);
-        showToast('Partner disconnected.');
+        disconnectPeer(false, true);
+        showToast('partner disconnected — tap reconnect');
       }
     });
     conn.on('error', () => {
-      dom.joinStatusMsg.textContent = 'Connection interrupted. Try rejoining or use Zero-Server Manual mode.';
+      dom.joinStatusMsg.textContent = 'connection interrupted — try reconnect or manual mode';
     });
   }
 
@@ -2741,21 +3509,44 @@
     });
   }
 
-  function hostInstantRoom() {
+  function handleIncomingPeerJsCall(call) {
+    if (call.metadata && call.metadata.kind === 'voice') {
+      call.answer(state.micStream || undefined);
+      state.p2p.voiceCall = call;
+      call.on('stream', (remoteAudio) => {
+        if (dom.remoteVoiceAudio) {
+          dom.remoteVoiceAudio.srcObject = remoteAudio;
+          dom.remoteVoiceAudio.play().catch(() => {});
+        }
+        showToast('partner voice mic is live');
+      });
+      return;
+    }
+    const stream = getOutgoingStream();
+    if (stream) call.answer(stream);
+    else call.answer();
+    wirePeerJsMediaCall(call);
+  }
+
+  function hostInstantRoom(reuseCode = null) {
     if (typeof window.Peer === 'undefined') {
       dom.peerJsUnavailableNotice.classList.remove('is-hidden');
-      showToast('Instant Room unavailable — switch to Zero-Server Manual.');
+      showToast('instant room unavailable — switch to zero-server manual');
       return;
     }
 
-    disconnectPeer(false);
-    const code = generateRoomCode();
+    disconnectPeer(false, false);
+    const code = reuseCode || generateRoomCode();
     state.p2p.isHost = true;
     state.p2p.roomCode = code;
+    state.p2p.lastRoomCode = code;
+    state.p2p.lastWasHost = true;
+    state.p2p.droppedRoom = false;
 
     dom.hostRoomBox.classList.remove('is-hidden');
     dom.hostRoomCodeDisplay.textContent = code;
-    dom.hostWaitingStatus.textContent = 'Opening private room…';
+    dom.hostWaitingStatus.textContent = 'opening private room…';
+    renderRoomQrCode(getInviteLinkUrl());
 
     const peer = new window.Peer(PEER_PREFIX + code, {
       config: { iceServers: ICE_SERVERS }
@@ -2763,7 +3554,8 @@
     state.p2p.peer = peer;
 
     peer.on('open', () => {
-      dom.hostWaitingStatus.textContent = 'Room ready! Share the code or link with your friend.';
+      dom.hostWaitingStatus.textContent = 'ready — scan qr or share link with friend';
+      renderRoomQrCode(getInviteLinkUrl());
       updateTogetherBadges();
     });
 
@@ -2771,41 +3563,36 @@
       wirePeerJsDataConn(conn, code);
     });
 
-    peer.on('call', (call) => {
-      const stream = getOutgoingStream();
-      if (stream) {
-        call.answer(stream);
-      } else {
-        call.answer();
-      }
-      wirePeerJsMediaCall(call);
-    });
+    peer.on('call', handleIncomingPeerJsCall);
 
     peer.on('error', (err) => {
       dom.hostWaitingStatus.textContent =
         err && err.type === 'unavailable-id'
-          ? 'Code taken — tap Create Private Room again.'
-          : 'Could not reach instant signaling broker. Try Zero-Server Manual tab!';
+          ? 'code busy — tap create room again'
+          : 'could not reach broker — try zero-server manual';
     });
   }
 
   function joinInstantRoom(rawCode) {
     if (typeof window.Peer === 'undefined') {
       dom.peerJsUnavailableNotice.classList.remove('is-hidden');
-      showToast('Instant Room unavailable — switch to Zero-Server Manual.');
+      showToast('instant room unavailable — switch to zero-server manual');
       return;
     }
 
     const code = (rawCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (code.length < 4) {
-      dom.joinStatusMsg.textContent = 'Please enter a valid 6-character room code.';
+      dom.joinStatusMsg.textContent = 'enter a valid 6-char room code';
       return;
     }
 
-    disconnectPeer(false);
+    disconnectPeer(false, false);
     state.p2p.isHost = false;
     state.p2p.roomCode = code;
-    dom.joinStatusMsg.textContent = `Connecting directly to room ${code}…`;
+    state.p2p.lastRoomCode = code;
+    state.p2p.lastWasHost = false;
+    state.p2p.droppedRoom = false;
+    dom.joinStatusMsg.textContent = `connecting to room ${code}…`;
 
     const peer = new window.Peer({
       config: { iceServers: ICE_SERVERS }
@@ -2814,6 +3601,7 @@
 
     peer.on('open', () => {
       const hostId = PEER_PREFIX + code;
+      state.p2p.partnerPeerId = hostId;
       const conn = peer.connect(hostId, { reliable: true });
       wirePeerJsDataConn(conn, code);
 
@@ -2824,11 +3612,13 @@
       }
     });
 
+    peer.on('call', handleIncomingPeerJsCall);
+
     peer.on('error', (err) => {
       dom.joinStatusMsg.textContent =
         err && err.type === 'peer-unavailable'
-          ? `Room ${code} not found. Double-check the code or ask host to stay on the page.`
-          : 'Direct P2P connection failed (network firewall or broker unreachable). Try Manual mode.';
+          ? `room ${code} not found — check code or ask host to stay open`
+          : 'p2p connection failed — try zero-server manual';
     });
   }
 
@@ -2880,7 +3670,18 @@
     if (stream) {
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
     }
+    // Pre-negotiate a silent audio slot (zero mic prompt!) so 1-tap mic toggle works with zero renegotiation
+    const silentTrack = createSilentAudioTrack();
+    if (silentTrack) {
+      pc.addTrack(silentTrack, new MediaStream([silentTrack]));
+    }
     pc.ontrack = (ev) => {
+      if (ev.track && ev.track.kind === 'audio' && dom.remoteVoiceAudio) {
+        const audioStream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
+        dom.remoteVoiceAudio.srcObject = audioStream;
+        dom.remoteVoiceAudio.play().catch(() => {});
+        return;
+      }
       if (ev.streams && ev.streams[0]) {
         attachRemoteStream(ev.streams[0]);
       }
@@ -2888,8 +3689,8 @@
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
         if (state.p2p.connected) {
-          disconnectPeer(false);
-          showToast('Manual P2P connection closed.');
+          disconnectPeer(false, false);
+          showToast('manual p2p connection closed');
         }
       }
     };
@@ -3021,18 +3822,35 @@
     renderStudioCanvas();
   }
 
+  function applyLiveVideoFilterCss() {
+    const css = getLiveCssFilter();
+    dom.localVideo.style.filter = css;
+    dom.remoteVideo.style.filter = css;
+    if (dom.filmSlotsContainer) {
+      dom.filmSlotsContainer.querySelectorAll('.film-slot img').forEach((img) => {
+        img.style.filter = css;
+      });
+    }
+  }
+
+  function setExposure(val) {
+    state.exposure = Math.max(-35, Math.min(45, Number(val) || 0));
+    const display = state.exposure > 0 ? `+${state.exposure}` : String(state.exposure);
+    if (dom.boothExposureSlider) dom.boothExposureSlider.value = String(state.exposure);
+    if (dom.boothExposureValue) dom.boothExposureValue.textContent = display;
+    if (dom.studioExposureSlider) dom.studioExposureSlider.value = String(state.exposure);
+    if (dom.studioExposureValue) dom.studioExposureValue.textContent = display;
+
+    applyLiveVideoFilterCss();
+    invalidateCanvasCache();
+    renderStudioCanvas();
+  }
+
   function setFilter(filterId) {
     state.filterId = filterId;
     const f = getFilterConfig(filterId);
 
-    // Live CSS preview on cameras + live paper strip preview thumbnails
-    dom.localVideo.style.filter = f.css;
-    dom.remoteVideo.style.filter = f.css;
-    if (dom.filmSlotsContainer) {
-      dom.filmSlotsContainer.querySelectorAll('.film-slot img').forEach((img) => {
-        img.style.filter = f.css;
-      });
-    }
+    applyLiveVideoFilterCss();
     if (dom.activeFilterLabel) {
       dom.activeFilterLabel.textContent = f.name.toLowerCase();
     }
@@ -3074,9 +3892,15 @@
     dom.dateStampToggle.checked = state.showDateStamp;
     dom.grainToggle.checked = state.showGrain;
     dom.vignetteToggle.checked = state.showVignette;
+    if (dom.lightLeakToggle) dom.lightLeakToggle.checked = state.showLightLeaks;
 
     dom.filterStrengthSlider.value = String(state.filterStrength);
     dom.filterStrengthValue.textContent = `${state.filterStrength}%`;
+    const expStr = state.exposure > 0 ? `+${state.exposure}` : String(state.exposure);
+    if (dom.studioExposureSlider) dom.studioExposureSlider.value = String(state.exposure);
+    if (dom.studioExposureValue) dom.studioExposureValue.textContent = expStr;
+    if (dom.boothExposureSlider) dom.boothExposureSlider.value = String(state.exposure);
+    if (dom.boothExposureValue) dom.boothExposureValue.textContent = expStr;
 
     dom.shareStripLabel.textContent = navigator.share ? 'share' : 'copy';
     updateSelectedStickerBar();
@@ -3204,7 +4028,10 @@
       showToast(state.soundEnabled ? 'Booth sounds ON' : 'Booth sounds muted');
     });
 
-    // Camera Utilities
+    // Camera Utilities & Optional Voice Mic
+    if (dom.micToggleBtn) {
+      dom.micToggleBtn.addEventListener('click', toggleVoiceMic);
+    }
     dom.flipCamBtn.addEventListener('click', () => {
       const next = state.facingMode === 'user' ? 'environment' : 'user';
       startCamera(next);
@@ -3255,7 +4082,10 @@
       clearRetakeMode();
       invalidateCanvasCache();
       renderFilmTray();
-      showToast('Film roll cleared.');
+      if (state.mode === 'together' && state.p2p.connected) {
+        sendPeerMessage({ type: 'clear_roll' });
+      }
+      showToast('film roll cleared');
     });
     dom.developStripBtn.addEventListener('click', () => openPrintRevealAndStudio());
 
@@ -3281,6 +4111,21 @@
       updateShutterCopy();
       closeAllPopovers();
     });
+
+    if (dom.posePromptToggle) {
+      dom.posePromptToggle.addEventListener('change', (e) => {
+        state.posePromptsEnabled = e.target.checked;
+        if (dom.posePromptState) dom.posePromptState.textContent = state.posePromptsEnabled ? 'on' : 'off';
+        showToast(state.posePromptsEnabled ? 'pose prompts enabled' : 'pose prompts off');
+      });
+    }
+
+    if (dom.boothExposureSlider) {
+      dom.boothExposureSlider.addEventListener('input', (e) => setExposure(e.target.value));
+    }
+    if (dom.studioExposureSlider) {
+      dom.studioExposureSlider.addEventListener('input', (e) => setExposure(e.target.value));
+    }
 
     // Split style selectors (Booth & Studio)
     dom.splitStyleGroup.addEventListener('click', (e) => {
@@ -3310,22 +4155,44 @@
 
     dom.syncStyleBtn.addEventListener('click', () => {
       if (!state.p2p.connected) return;
+      const cfg = getLayoutConfig();
       sendPeerMessage({
         type: 'sync_style',
+        layout: state.layout,
+        splitStyle: state.splitStyle,
         frameColorId: state.frameColorId,
         framePatternId: state.framePatternId,
         caption: state.caption,
         captionFont: state.captionFont,
         filterId: state.filterId,
         filterStrength: state.filterStrength,
+        exposure: state.exposure,
         showDateStamp: state.showDateStamp,
         showGrain: state.showGrain,
-        showVignette: state.showVignette
+        showVignette: state.showVignette,
+        showLightLeaks: state.showLightLeaks,
+        stickers: state.stickers.map((s) => ({
+          packId: s.packId,
+          customText: s.customText || null,
+          w: s.w,
+          h: s.h,
+          nx: s.x / cfg.width,
+          ny: s.y / cfg.height,
+          scale: s.scale,
+          rotation: s.rotation
+        })),
+        doodles: state.doodles.map((d) => ({
+          color: d.color,
+          size: d.size,
+          pts: d.points.map((p) => [p.x / cfg.width, p.y / cfg.height])
+        }))
       });
-      showToast('Sent strip style to your partner!');
+      showToast('synced style, stickers & doodles to partner');
     });
 
     dom.downloadPngBtn.addEventListener('click', downloadCurrentStrip);
+    if (dom.exportFlipbookBtn) dom.exportFlipbookBtn.addEventListener('click', exportAnimatedFlipbook);
+    if (dom.exportPrintSheetBtn) dom.exportPrintSheetBtn.addEventListener('click', exportPrintSheet4x6);
     dom.shareStripBtn.addEventListener('click', shareCurrentStrip);
     dom.saveGalleryBtn.addEventListener('click', () => {
       saveCanvasToLocalGallery(createExportCanvas(), true);
@@ -3395,6 +4262,13 @@
       invalidateCanvasCache();
       renderStudioCanvas();
     });
+    if (dom.lightLeakToggle) {
+      dom.lightLeakToggle.addEventListener('change', (e) => {
+        state.showLightLeaks = e.target.checked;
+        invalidateCanvasCache();
+        renderStudioCanvas();
+      });
+    }
 
     // Studio Filter Intensity
     dom.filterStrengthSlider.addEventListener('input', (e) => {
@@ -3507,7 +4381,10 @@
       });
     });
 
-    dom.createRoomBtn.addEventListener('click', hostInstantRoom);
+    dom.createRoomBtn.addEventListener('click', () => hostInstantRoom(null));
+    if (dom.reconnectPeerBtn) {
+      dom.reconnectPeerBtn.addEventListener('click', reconnectLastRoom);
+    }
     dom.copyRoomCodeBtn.addEventListener('click', () => {
       if (state.p2p.roomCode) copyText(state.p2p.roomCode, 'Room code copied!');
     });
@@ -3548,50 +4425,58 @@
     dom.manualCreateAnswerBtn.addEventListener('click', createManualAnswer);
     dom.copyManualAnswerBtn.addEventListener('click', () => copyText(dom.manualAnswerOutput.value, 'Reply Code copied!'));
 
-    // Local Gallery Drawer & Lightbox
+    // Local Gallery Drawer & Lightbox (IndexedDB full-res PNGs)
     dom.galleryOpenBtn.addEventListener('click', openGalleryDrawer);
     dom.closeGalleryBtn.addEventListener('click', closeGalleryDrawer);
     dom.galleryBackdrop.addEventListener('click', closeGalleryDrawer);
-    dom.clearGalleryBtn.addEventListener('click', () => {
+    dom.clearGalleryBtn.addEventListener('click', async () => {
       if (!state.gallery.length) return;
+      revokeGalleryUrls(state.gallery);
       state.gallery = [];
-      persistLocalGallery();
-      showToast('Local gallery cleared.');
+      await LocalGalleryDB.clear().catch(() => {});
+      renderGalleryUI();
+      showToast('local gallery cleared');
     });
 
     dom.lightboxCloseBtn.addEventListener('click', closeLightbox);
     dom.galleryLightbox.addEventListener('click', (e) => {
       if (e.target === dom.galleryLightbox) closeLightbox();
     });
-    dom.lightboxDeleteBtn.addEventListener('click', () => {
+    dom.lightboxDeleteBtn.addEventListener('click', async () => {
       if (!state.lightboxItemId) return;
-      state.gallery = state.gallery.filter((g) => g.id !== state.lightboxItemId);
-      persistLocalGallery();
+      const targetId = state.lightboxItemId;
+      const victim = state.gallery.find((g) => g.id === targetId);
+      if (victim && victim.previewUrl && victim.previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(victim.previewUrl);
+      }
+      state.gallery = state.gallery.filter((g) => g.id !== targetId);
+      await LocalGalleryDB.delete(targetId).catch(() => {});
+      renderGalleryUI();
       closeLightbox();
-      showToast('Removed from local gallery.');
+      showToast('removed from local gallery');
     });
     dom.lightboxDownloadBtn.addEventListener('click', async () => {
       const item = state.gallery.find((g) => g.id === state.lightboxItemId);
       if (!item) return;
-      const res = await fetch(item.dataUrl);
-      const blob = await res.blob();
-      triggerDownloadBlob(blob, `snapmatic-saved-${item.id}.jpg`);
+      const blob = item.blob || (await (await fetch(item.previewUrl || item.dataUrl)).blob());
+      const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png';
+      triggerDownloadBlob(blob, `snapmatic-${item.id}.${ext}`);
     });
     dom.lightboxShareBtn.addEventListener('click', async () => {
       const item = state.gallery.find((g) => g.id === state.lightboxItemId);
       if (!item) return;
-      const res = await fetch(item.dataUrl);
-      const blob = await res.blob();
-      const file = new File([blob], `snapmatic-${item.id}.jpg`, { type: 'image/jpeg' });
+      const blob = item.blob || (await (await fetch(item.previewUrl || item.dataUrl)).blob());
+      const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png';
+      const file = new File([blob], `snapmatic-${item.id}.${ext}`, { type: blob.type || 'image/png' });
       if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
         try {
-          await navigator.share({ files: [file], title: 'SNAPMATIC Strip' });
+          await navigator.share({ files: [file], title: 'snapmatic strip' });
           return;
         } catch (err) {
           if (err && err.name === 'AbortError') return;
         }
       }
-      triggerDownloadBlob(blob, `snapmatic-saved-${item.id}.jpg`);
+      triggerDownloadBlob(blob, `snapmatic-${item.id}.${ext}`);
     });
 
     // Cleanly close P2P connection when user closes tab

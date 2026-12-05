@@ -377,6 +377,13 @@ button:disabled {
   text-underline-offset: 3px;
 }
 
+.vf-text-btn.is-mic-live {
+  color: var(--ink);
+  background: var(--yellow);
+  padding: 2px 7px;
+  font-weight: 700;
+}
+
 /* Retake Notice */
 .retake-banner {
   position: absolute;
@@ -779,6 +786,56 @@ button:disabled {
 .dock-popover-right {
   left: auto;
   right: 0;
+}
+
+.dock-popover-down {
+  bottom: auto;
+  top: calc(100% + 8px);
+}
+
+.pop-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 2px;
+  font-size: 0.82rem;
+  color: var(--white);
+  cursor: pointer;
+}
+
+.pop-toggle-row input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.pop-toggle-state {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.pop-toggle-row input:checked + .pop-toggle-state {
+  color: var(--yellow);
+  font-weight: 700;
+}
+
+.pop-slider-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.pop-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: rgba(255, 255, 255, 0.78);
 }
 
 .popover-list {
@@ -1570,6 +1627,20 @@ button:disabled {
   gap: 8px;
 }
 
+.reconnect-banner {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--yellow);
+  background: var(--green-dark);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--yellow);
+}
+
 .host-room-box {
   padding: 12px;
   border: 1px dashed var(--yellow);
@@ -1579,10 +1650,38 @@ button:disabled {
   gap: 9px;
 }
 
+.room-qr-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.room-qr-wrap {
+  padding: 6px;
+  background: var(--paper);
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+.room-qr-wrap canvas {
+  display: block;
+  width: 112px;
+  height: 112px;
+}
+
+.room-code-stack {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
 .room-code-display {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
 .room-code-label {
@@ -1593,8 +1692,8 @@ button:disabled {
 
 .room-code-display strong {
   font-family: var(--font-mono);
-  font-size: 1.32rem;
-  letter-spacing: 0.16em;
+  font-size: 1.24rem;
+  letter-spacing: 0.14em;
   color: var(--yellow);
 }
 

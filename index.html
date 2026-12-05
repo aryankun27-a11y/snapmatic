@@ -13,6 +13,7 @@
 
   <link rel="stylesheet" href="styles.css" />
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -111,6 +112,7 @@
               </div>
 
               <div class="vf-cam-actions">
+                <button type="button" class="vf-text-btn is-hidden" id="micToggleBtn" title="Toggle voice chat with partner">mic off</button>
                 <button type="button" class="vf-text-btn" id="flipCamBtn" title="Switch Front / Back Camera">flip</button>
                 <button type="button" class="vf-text-btn is-active" id="mirrorToggleBtn" title="Toggle Selfie Mirror">mirror</button>
                 <button type="button" class="vf-text-btn" id="uploadPhotosBtn" title="Upload photos from device">upload</button>
@@ -147,6 +149,7 @@
 
           <input type="file" id="photoFileInput" accept="image/*" multiple hidden />
           <input type="file" id="slotFileInput" accept="image/*" hidden />
+          <audio id="remoteVoiceAudio" autoplay playsinline></audio>
         </div>
 
         <!-- RIGHT: LIVE PHYSICAL PAPER PHOTO STRIP PREVIEW -->
@@ -198,6 +201,12 @@
                   <button type="button" class="pop-item" data-timer="auto5"><span class="pop-hand">☞</span> 5s auto</button>
                   <button type="button" class="pop-item" data-timer="manual"><span class="pop-hand">☞</span> manual</button>
                 </div>
+                <div class="popover-divider"></div>
+                <label class="pop-toggle-row">
+                  <span>pose prompts</span>
+                  <input type="checkbox" id="posePromptToggle" />
+                  <span class="pop-toggle-state" id="posePromptState">off</span>
+                </label>
               </div>
             </div>
           </div>
@@ -222,6 +231,14 @@
               </button>
               <div class="dock-popover dock-popover-right is-hidden" id="filterPopover" role="menu">
                 <div class="filter-strip" id="boothFilterList" role="list"></div>
+                <div class="popover-divider"></div>
+                <div class="pop-slider-block">
+                  <div class="pop-slider-head">
+                    <span>exposure</span>
+                    <span id="boothExposureValue">0</span>
+                  </div>
+                  <input type="range" id="boothExposureSlider" class="minimal-range" min="-35" max="45" value="0" />
+                </div>
               </div>
             </div>
 
@@ -269,7 +286,16 @@
           <button type="button" class="btn-outline btn-xs" id="shareStripBtn">
             <span id="shareStripLabel">share</span>
           </button>
-          <button type="button" class="btn-red btn-xs" id="downloadPngBtn">download png</button>
+          <div class="popover-anchor">
+            <button type="button" class="btn-red btn-xs" id="exportPopoverBtn" data-popover-trigger="exportPopover" aria-expanded="false">export ▾</button>
+            <div class="dock-popover dock-popover-down dock-popover-right is-hidden" id="exportPopover" role="menu">
+              <div class="popover-list">
+                <button type="button" class="pop-action-btn" id="downloadPngBtn">☞ download png</button>
+                <button type="button" class="pop-action-btn" id="exportFlipbookBtn">☞ animated flipbook</button>
+                <button type="button" class="pop-action-btn" id="exportPrintSheetBtn">☞ 4×6 print sheet</button>
+              </div>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -351,6 +377,11 @@
                   <span class="toggle-track"></span>
                   <span>subtle vignette</span>
                 </label>
+                <label class="minimal-toggle">
+                  <input type="checkbox" id="lightLeakToggle" />
+                  <span class="toggle-track"></span>
+                  <span>35mm light leaks</span>
+                </label>
               </div>
             </div>
           </div>
@@ -368,6 +399,14 @@
                 <span class="slider-value" id="filterStrengthValue">100%</span>
               </div>
               <input type="range" id="filterStrengthSlider" class="minimal-range" min="0" max="100" value="100" />
+            </div>
+
+            <div class="tool-group">
+              <div class="slider-header">
+                <span class="tool-label">brightness / exposure</span>
+                <span class="slider-value" id="studioExposureValue">0</span>
+              </div>
+              <input type="range" id="studioExposureSlider" class="minimal-range" min="-35" max="45" value="0" />
             </div>
           </div>
 
@@ -466,6 +505,11 @@
         </div>
       </div>
 
+      <div class="reconnect-banner is-hidden" id="reconnectBanner">
+        <span id="reconnectBannerText">connection paused</span>
+        <button type="button" class="btn-yellow btn-xs" id="reconnectPeerBtn">☞ reconnect</button>
+      </div>
+
       <div class="peer-setup-view" id="peerSetupView">
         <div class="modal-tabs" role="tablist">
           <button type="button" class="modal-tab is-active" data-conn-tab="instant">room code</button>
@@ -482,14 +526,21 @@
             <button type="button" class="btn-yellow btn-sm" id="createRoomBtn">☞ create room</button>
 
             <div class="host-room-box is-hidden" id="hostRoomBox">
-              <div class="room-code-display">
-                <span class="room-code-label">code</span>
-                <strong id="hostRoomCodeDisplay">------</strong>
-              </div>
-              <div class="room-share-actions">
-                <button type="button" class="btn-outline btn-xs" id="copyRoomCodeBtn">copy code</button>
-                <button type="button" class="btn-outline btn-xs" id="copyInviteLinkBtn">copy link</button>
-                <button type="button" class="btn-yellow btn-xs" id="nativeShareLinkBtn">share link</button>
+              <div class="room-qr-row">
+                <div class="room-qr-wrap is-hidden" id="roomQrWrap">
+                  <canvas id="roomQrCanvas" width="132" height="132" aria-label="Scannable room invite QR code"></canvas>
+                </div>
+                <div class="room-code-stack">
+                  <div class="room-code-display">
+                    <span class="room-code-label">code</span>
+                    <strong id="hostRoomCodeDisplay">------</strong>
+                  </div>
+                  <div class="room-share-actions">
+                    <button type="button" class="btn-outline btn-xs" id="copyRoomCodeBtn">copy code</button>
+                    <button type="button" class="btn-outline btn-xs" id="copyInviteLinkBtn">copy link</button>
+                    <button type="button" class="btn-yellow btn-xs" id="nativeShareLinkBtn">share</button>
+                  </div>
+                </div>
               </div>
               <p class="conn-status" id="hostWaitingStatus">waiting for friend…</p>
             </div>
@@ -555,7 +606,7 @@
     <div class="drawer-header">
       <div>
         <h2>local gallery</h2>
-        <p class="drawer-sub">stored only in this browser</p>
+        <p class="drawer-sub">full-res png · stored only on this device</p>
       </div>
       <div class="drawer-header-actions">
         <button type="button" class="quiet-link" id="clearGalleryBtn">clear all</button>
