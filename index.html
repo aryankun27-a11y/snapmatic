@@ -638,6 +638,39 @@
     </div>
   </div>
 
+  <!-- ==================== ANIMATED FLIPBOOK PREVIEW MODAL ==================== -->
+  <div class="modal-backdrop is-hidden" id="flipbookModal" role="dialog" aria-modal="true" aria-labelledby="flipbookModalTitle">
+    <div class="minimal-modal flipbook-modal">
+      <div class="modal-header">
+        <div>
+          <h2 id="flipbookModalTitle">animated flipbook</h2>
+          <p class="modal-subtitle">100% local · preview &amp; save as gif or video</p>
+        </div>
+        <button type="button" class="modal-close-btn" id="closeFlipbookModalBtn" aria-label="Close">×</button>
+      </div>
+
+      <div class="flipbook-stage">
+        <canvas id="flipbookPreviewCanvas" width="450" height="800" aria-label="Live animated flipbook preview"></canvas>
+      </div>
+
+      <div class="flipbook-controls">
+        <div class="segmented-group" id="flipbookSpeedSelector" role="group" aria-label="Flipbook playback speed">
+          <button type="button" class="seg-btn" data-speed="800">slow</button>
+          <button type="button" class="seg-btn is-active" data-speed="500">classic</button>
+          <button type="button" class="seg-btn" data-speed="300">snappy</button>
+        </div>
+
+        <div class="flipbook-actions">
+          <button type="button" class="btn-yellow btn-sm" id="flipbookSaveGifBtn">☞ save gif</button>
+          <button type="button" class="btn-red btn-sm" id="flipbookSaveVideoBtn">record video</button>
+          <button type="button" class="btn-outline btn-sm is-hidden" id="flipbookVideoReadyBtn">☞ download video</button>
+        </div>
+
+        <p class="conn-status flipbook-status" id="flipbookStatus">ready — gif works everywhere · video fits ig stories</p>
+      </div>
+    </div>
+  </div>
+
   <!-- ==================== TOASTS ==================== -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 </body>

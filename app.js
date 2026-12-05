@@ -788,9 +788,19 @@
     activePointers: new Map(),
     pinchOp: null,
 
-    // Print reveal & video export
+    // Print reveal & flipbook modal
     printTimeoutId: null,
-    isRenderingVideo: false,
+    flipbook: {
+      open: false,
+      frames: [],
+      photoRect: null,
+      speedMs: 500,
+      rafId: null,
+      startTime: 0,
+      recording: false,
+      videoBlob: null,
+      videoExt: 'webm'
+    },
 
     // Gallery (IndexedDB full-res PNGs)
     gallery: [],
@@ -861,6 +871,8 @@
     'galleryBackdrop', 'galleryDrawer', 'closeGalleryBtn', 'clearGalleryBtn', 'galleryGrid', 'galleryEmpty',
     'galleryLightbox', 'lightboxCloseBtn', 'lightboxImg', 'lightboxMeta',
     'lightboxDownloadBtn', 'lightboxShareBtn', 'lightboxDeleteBtn',
+    'flipbookModal', 'closeFlipbookModalBtn', 'flipbookPreviewCanvas', 'flipbookSpeedSelector',
+    'flipbookSaveGifBtn', 'flipbookSaveVideoBtn', 'flipbookVideoReadyBtn', 'flipbookStatus',
     'toastContainer'
   ];
 
@@ -2520,14 +2532,507 @@
     showToast('downloaded 4×6 dual-strip print sheet');
   }
 
+  /* ==================== ANIMATED FLIPBOOK: LIVE PREVIEW, GIF89a & 30FPS VIDEO ==================== */
+  const BAYER_4X4 = [
+    [0, 8, 2, 10],
+    [12, 4, 14, 6],
+    [3, 11, 1, 9],
+    [15, 7, 13, 5]
+  ];
+
+  function buildFlipbookFrames() {
+    const cfg = getLayoutConfig();
+    const activeSlots = [];
+    for (let i = 0; i < cfg.count; i++) {
+      if (state.slots[i]) activeSlots.push({ slot: state.slots[i], idx: i });
+    }
+    if (!activeSlots.length) return { frames: [], photoRect: null };
+
+    const W = 450;
+    const H = 800;
+    const colorCfg = getFrameColorConfig();
+    const cardX = 34;
+    const cardY = 70;
+    const cardW = W - 68;
+    const cardH = H - 140;
+    const photoPad = 24;
+    const photoW = cardW - photoPad * 2;
+    const photoH = Math.round(photoW * 1.18);
+    const photoX = cardX + photoPad;
+    const photoY = cardY + photoPad;
+
+    // Contrast backdrop if user selected Kyoto green paper
+    const backdropColor = colorCfg.id === 'kyoto' ? '#185A26' : '#288A3C';
+    const retroDate = formatRetroDate();
+    const fontCfg = CAPTION_FONTS[state.captionFont] || CAPTION_FONTS.typewriter;
+    const cap = (state.caption || '').trim();
+
+    // Scale doodles/stickers smoothly from strip coordinates onto the flipbook card
+    const decoScale = Math.min(cardW / cfg.width, cardH / cfg.height);
+    const decoOffX = cardX + (cardW - cfg.width * decoScale) / 2;
+    const decoOffY = cardY + (cardH - cfg.height * decoScale) / 2;
+
+    const frames = activeSlots.map(({ slot, idx }) => {
+      const fc = getFilteredSlotCanvas(slot, idx, photoW, photoH);
+      const frameBuf = document.createElement('canvas');
+      frameBuf.width = W;
+      frameBuf.height = H;
+      const fctx = frameBuf.getContext('2d', { willReadFrequently: true });
+
+      // Backdrop
+      fctx.fillStyle = backdropColor;
+      fctx.fillRect(0, 0, W, H);
+
+      // Paper card with crisp shadow
+      fctx.save();
+      fctx.shadowColor = 'rgba(10, 42, 18, 0.36)';
+      fctx.shadowBlur = 22;
+      fctx.shadowOffsetY = 10;
+      fctx.fillStyle = colorCfg.bg;
+      fctx.fillRect(cardX, cardY, cardW, cardH);
+      fctx.restore();
+
+      // Card pattern (clipped to card)
+      fctx.save();
+      fctx.beginPath();
+      fctx.rect(cardX, cardY, cardW, cardH);
+      fctx.clip();
+      if (state.framePatternId === 'polka') {
+        fctx.fillStyle = colorCfg.polkaColor || colorCfg.alt;
+        for (let py = cardY + 12; py < cardY + cardH; py += 26) {
+          const off = (Math.floor((py - cardY) / 26) % 2) * 13;
+          for (let px = cardX + 12 + off; px < cardX + cardW; px += 26) {
+            fctx.beginPath();
+            fctx.arc(px, py, 4.5, 0, Math.PI * 2);
+            fctx.fill();
+          }
+        }
+      } else if (state.framePatternId === 'checker') {
+        const tile = 18;
+        fctx.fillStyle = colorCfg.alt;
+        for (let py = cardY; py < cardY + cardH; py += tile) {
+          for (let px = cardX; px < cardX + cardW; px += tile) {
+            if ((Math.floor((px - cardX) / tile) + Math.floor((py - cardY) / tile)) % 2 === 0) {
+              fctx.fillRect(px, py, tile, tile);
+            }
+          }
+        }
+      } else if (state.framePatternId === 'stripes') {
+        fctx.strokeStyle = colorCfg.alt;
+        fctx.lineWidth = 9;
+        for (let i = -cardH; i < cardW + cardH; i += 24) {
+          fctx.beginPath();
+          fctx.moveTo(cardX + i, cardY);
+          fctx.lineTo(cardX + i + cardH, cardY + cardH);
+          fctx.stroke();
+        }
+      } else if (state.framePatternId === 'sprockets') {
+        fctx.fillStyle = colorCfg.isDark ? 'rgba(250,248,242,0.82)' : 'rgba(18,33,22,0.82)';
+        for (let py = cardY + 14; py < cardY + cardH - 18; py += 30) {
+          roundRectPath(fctx, cardX + 6, py, 9, 15, 3);
+          fctx.fill();
+          roundRectPath(fctx, cardX + cardW - 15, py, 9, 15, 3);
+          fctx.fill();
+        }
+      } else if (state.framePatternId === 'curtain') {
+        fctx.strokeStyle = colorCfg.accent;
+        fctx.lineWidth = 2.5;
+        fctx.strokeRect(cardX + 9, cardY + 9, cardW - 18, cardH - 18);
+      }
+      fctx.restore();
+
+      // Photo frame
+      fctx.drawImage(fc, photoX, photoY, photoW, photoH);
+
+      if (state.showVignette) {
+        const vg = fctx.createRadialGradient(
+          photoX + photoW / 2, photoY + photoH / 2, photoW * 0.34,
+          photoX + photoW / 2, photoY + photoH / 2, photoH * 0.78
+        );
+        vg.addColorStop(0, 'rgba(0,0,0,0)');
+        vg.addColorStop(1, 'rgba(12,6,4,0.42)');
+        fctx.fillStyle = vg;
+        fctx.fillRect(photoX, photoY, photoW, photoH);
+      }
+
+      if (state.showLightLeaks) {
+        drawLightLeakOnRect(fctx, photoX, photoY, photoW, photoH, idx);
+      }
+
+      if (state.showGrain) {
+        const gp = fctx.createPattern(getGrainTile(), 'repeat');
+        if (gp) {
+          fctx.globalAlpha = 0.52;
+          fctx.fillStyle = gp;
+          fctx.fillRect(photoX, photoY, photoW, photoH);
+          fctx.globalAlpha = 1;
+        }
+      }
+
+      if (state.showDateStamp) {
+        fctx.save();
+        fctx.font = '700 16px "Space Mono", monospace';
+        fctx.textAlign = 'right';
+        fctx.textBaseline = 'bottom';
+        fctx.shadowColor = 'rgba(255, 118, 24, 0.85)';
+        fctx.shadowBlur = 8;
+        fctx.fillStyle = '#FF8B38';
+        fctx.fillText(retroDate, photoX + photoW - 11, photoY + photoH - 10);
+        fctx.restore();
+      }
+
+      // Caption chin
+      const chinY = photoY + photoH;
+      const chinH = cardY + cardH - chinY;
+      fctx.save();
+      fctx.fillStyle = colorCfg.ink;
+      fctx.textAlign = 'center';
+      fctx.textBaseline = 'middle';
+      if (cap) {
+        fctx.font = fontCfg.css.replace(/\d+px/, (m) => `${Math.max(16, Math.round(parseInt(m, 10) * 0.68))}px`);
+        fctx.fillText(fontCfg.uppercase ? cap.toUpperCase() : cap, W / 2, chinY + chinH * 0.42, cardW - 44);
+      }
+      fctx.globalAlpha = 0.62;
+      fctx.font = '700 11px "Space Mono", monospace';
+      fctx.fillText(`0${idx + 1} / 0${activeSlots.length} · SNAPMATIC`, W / 2, chinY + chinH * 0.74);
+      fctx.restore();
+
+      // Overlay any studio doodles & stickers scaled cleanly onto the card
+      if (state.doodles.length || state.stickers.length) {
+        fctx.save();
+        fctx.beginPath();
+        fctx.rect(cardX, cardY, cardW, cardH);
+        fctx.clip();
+        fctx.translate(decoOffX, decoOffY);
+        fctx.scale(decoScale, decoScale);
+        drawDoodlesOnCtx(fctx, state.doodles);
+        state.stickers.forEach((st) => drawStickerObj(fctx, st));
+        fctx.restore();
+      }
+
+      return frameBuf;
+    });
+
+    return { frames, photoRect: { x: photoX, y: photoY, w: photoW, h: photoH } };
+  }
+
+  function startFlipbookPreviewLoop() {
+    stopFlipbookPreviewLoop();
+    const fb = state.flipbook;
+    if (!fb.frames.length || !dom.flipbookPreviewCanvas) return;
+
+    const canvas = dom.flipbookPreviewCanvas;
+    canvas.width = fb.frames[0].width;
+    canvas.height = fb.frames[0].height;
+    const ctx = canvas.getContext('2d');
+    fb.startTime = performance.now();
+
+    function tick(now) {
+      if (!fb.open) return;
+      const elapsed = now - fb.startTime;
+      const step = fb.speedMs;
+      const idx = Math.floor(elapsed / step) % fb.frames.length;
+      const inFrame = elapsed % step;
+
+      ctx.drawImage(fb.frames[idx], 0, 0);
+
+      // Subtle tactile film-gate flash at the cut between frames
+      if (fb.frames.length > 1 && inFrame > step - 45 && fb.photoRect) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+        ctx.fillRect(fb.photoRect.x, fb.photoRect.y, fb.photoRect.w, fb.photoRect.h);
+      }
+
+      fb.rafId = requestAnimationFrame(tick);
+    }
+
+    fb.rafId = requestAnimationFrame(tick);
+  }
+
+  function stopFlipbookPreviewLoop() {
+    if (state.flipbook.rafId !== null) {
+      cancelAnimationFrame(state.flipbook.rafId);
+      state.flipbook.rafId = null;
+    }
+  }
+
+  function openFlipbookModal() {
+    closeAllPopovers();
+    const { frames, photoRect } = buildFlipbookFrames();
+    if (!frames.length) {
+      showToast('capture at least 1 photo first');
+      return;
+    }
+
+    state.flipbook.open = true;
+    state.flipbook.frames = frames;
+    state.flipbook.photoRect = photoRect;
+    state.flipbook.videoBlob = null;
+    state.flipbook.recording = false;
+
+    dom.flipbookVideoReadyBtn.classList.add('is-hidden');
+    dom.flipbookSaveGifBtn.disabled = false;
+    dom.flipbookSaveVideoBtn.disabled = false;
+    dom.flipbookSaveVideoBtn.textContent = 'record video';
+    dom.flipbookStatus.textContent = 'ready — gif works everywhere · video fits ig stories';
+
+    dom.flipbookModal.classList.remove('is-hidden');
+    startFlipbookPreviewLoop();
+  }
+
+  function closeFlipbookModal() {
+    state.flipbook.open = false;
+    stopFlipbookPreviewLoop();
+    dom.flipbookModal.classList.add('is-hidden');
+  }
+
+  /* ---- Pure-JS Spec-Compliant GIF89a Encoder (Zero External Dependencies) ---- */
+  function buildGifPalette(isMonochrome) {
+    const pal = new Uint8Array(256 * 3);
+    if (isMonochrome) {
+      for (let i = 0; i < 256; i++) {
+        pal[i * 3] = i;
+        pal[i * 3 + 1] = i;
+        pal[i * 3 + 2] = i;
+      }
+      return pal;
+    }
+    // 6 (R) x 7 (G) x 6 (B) = 252 perceptual cube + 4 neutral grays = 256
+    let idx = 0;
+    for (let r = 0; r < 6; r++) {
+      for (let g = 0; g < 7; g++) {
+        for (let b = 0; b < 6; b++) {
+          pal[idx++] = Math.round((r * 255) / 5);
+          pal[idx++] = Math.round((g * 255) / 6);
+          pal[idx++] = Math.round((b * 255) / 5);
+        }
+      }
+    }
+    const extras = [36, 109, 182, 235];
+    for (let i = 0; i < extras.length; i++) {
+      pal[idx++] = extras[i];
+      pal[idx++] = extras[i];
+      pal[idx++] = extras[i];
+    }
+    return pal;
+  }
+
+  function quantizeFrameToIndices(frameCanvas, isMonochrome) {
+    const w = frameCanvas.width;
+    const h = frameCanvas.height;
+    const rgba = frameCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    const out = new Uint8Array(w * h);
+
+    if (isMonochrome) {
+      for (let p = 0, i = 0; p < out.length; p++, i += 4) {
+        out[p] = clampByte(Math.round(0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2]));
+      }
+      return out;
+    }
+
+    for (let y = 0; y < h; y++) {
+      const bRow = BAYER_4X4[y & 3];
+      const rowOff = y * w;
+      for (let x = 0; x < w; x++) {
+        const p = rowOff + x;
+        const i = p * 4;
+        const dither = (bRow[x & 3] / 16 - 0.5) * 34;
+        const r = clampByte(rgba[i] + dither);
+        const g = clampByte(rgba[i + 1] + dither * 0.85);
+        const b = clampByte(rgba[i + 2] + dither);
+
+        const ri = Math.min(5, Math.floor((r * 5 + 127) / 255));
+        const gi = Math.min(6, Math.floor((g * 6 + 127) / 255));
+        const bi = Math.min(5, Math.floor((b * 5 + 127) / 255));
+        out[p] = ri * 42 + gi * 6 + bi;
+      }
+    }
+    return out;
+  }
+
+  function lzwEncodeGifFrame(indices) {
+    const minCodeSize = 8;
+    const clearCode = 256;
+    const eoiCode = 257;
+    const HASH_SIZE = 16384;
+    const HASH_MASK = HASH_SIZE - 1;
+    const keys = new Int32Array(HASH_SIZE);
+    const vals = new Int16Array(HASH_SIZE);
+    keys.fill(-1);
+
+    const blocks = [];
+    const subBlock = new Uint8Array(255);
+    let subLen = 0;
+
+    let bitBuf = 0;
+    let bitCount = 0;
+
+    function flushSubBlock() {
+      if (subLen === 0) return;
+      const chunk = new Uint8Array(subLen + 1);
+      chunk[0] = subLen;
+      chunk.set(subBlock.subarray(0, subLen), 1);
+      blocks.push(chunk);
+      subLen = 0;
+    }
+
+    function writeBits(code, size) {
+      bitBuf |= code << bitCount;
+      bitCount += size;
+      while (bitCount >= 8) {
+        subBlock[subLen++] = bitBuf & 0xff;
+        bitBuf >>= 8;
+        bitCount -= 8;
+        if (subLen === 255) flushSubBlock();
+      }
+    }
+
+    let codeSize = minCodeSize + 1; // 9
+    let nextCode = eoiCode + 1;     // 258
+    writeBits(clearCode, codeSize);
+
+    let prefix = indices[0];
+    for (let i = 1; i < indices.length; i++) {
+      const k = indices[i];
+      const key = (prefix << 8) | k;
+      let h = ((key * 2654435761) >>> 18) & HASH_MASK;
+      while (keys[h] !== -1 && keys[h] !== key) {
+        h = (h + 1) & HASH_MASK;
+      }
+
+      if (keys[h] === key) {
+        prefix = vals[h];
+      } else {
+        writeBits(prefix, codeSize);
+        if (nextCode < 4096) {
+          keys[h] = key;
+          vals[h] = nextCode;
+          nextCode++;
+          if (nextCode > (1 << codeSize) && codeSize < 12) {
+            codeSize++;
+          }
+        } else {
+          writeBits(clearCode, codeSize);
+          keys.fill(-1);
+          codeSize = minCodeSize + 1;
+          nextCode = eoiCode + 1;
+        }
+        prefix = k;
+      }
+    }
+
+    writeBits(prefix, codeSize);
+    writeBits(eoiCode, codeSize);
+    if (bitCount > 0) {
+      subBlock[subLen++] = bitBuf & 0xff;
+    }
+    flushSubBlock();
+
+    // Combine minCodeSize + all sub-blocks + 0x00 terminator
+    let total = 2;
+    for (let i = 0; i < blocks.length; i++) total += blocks[i].length;
+    const out = new Uint8Array(total);
+    let pos = 0;
+    out[pos++] = minCodeSize;
+    for (let i = 0; i < blocks.length; i++) {
+      out.set(blocks[i], pos);
+      pos += blocks[i].length;
+    }
+    out[pos] = 0x00;
+    return out;
+  }
+
+  function encodeAnimatedGifBlob(frameCanvases, delayMs) {
+    const w = frameCanvases[0].width;
+    const h = frameCanvases[0].height;
+    const isMono = state.filterId === 'bw' || state.filterId === 'noir';
+    const palette = buildGifPalette(isMono);
+    const delayCs = Math.max(5, Math.round(delayMs / 10));
+
+    const parts = [];
+    // Header + Logical Screen Descriptor
+    parts.push(new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, // GIF89a
+      w & 0xff, (w >> 8) & 0xff,
+      h & 0xff, (h >> 8) & 0xff,
+      0xf7, 0x00, 0x00                    // Global Color Table (256 colors)
+    ]));
+    parts.push(palette);
+
+    // NETSCAPE2.0 Application Extension (infinite loop)
+    parts.push(new Uint8Array([
+      0x21, 0xff, 0x0b,
+      0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30,
+      0x03, 0x01, 0x00, 0x00, 0x00
+    ]));
+
+    // Frames
+    for (let i = 0; i < frameCanvases.length; i++) {
+      // Graphic Control Extension
+      parts.push(new Uint8Array([
+        0x21, 0xf9, 0x04, 0x04,
+        delayCs & 0xff, (delayCs >> 8) & 0xff,
+        0x00, 0x00
+      ]));
+      // Image Descriptor
+      parts.push(new Uint8Array([
+        0x2c,
+        0x00, 0x00, 0x00, 0x00,
+        w & 0xff, (w >> 8) & 0xff,
+        h & 0xff, (h >> 8) & 0xff,
+        0x00
+      ]));
+      const indices = quantizeFrameToIndices(frameCanvases[i], isMono);
+      parts.push(lzwEncodeGifFrame(indices));
+    }
+
+    // GIF Trailer
+    parts.push(new Uint8Array([0x3b]));
+    return new Blob(parts, { type: 'image/gif' });
+  }
+
+  async function saveFlipbookGif() {
+    const fb = state.flipbook;
+    if (!fb.frames.length) return;
+    dom.flipbookSaveGifBtn.disabled = true;
+    dom.flipbookStatus.textContent = 'encoding animated gif…';
+
+    // Yield one frame so the status updates immediately before sync encode
+    await sleep(30);
+    try {
+      const blob = encodeAnimatedGifBlob(fb.frames, fb.speedMs);
+      const filename = makeStripFilename().replace('.png', '-flipbook.gif');
+      const file = new File([blob], filename, { type: 'image/gif' });
+
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: 'snapmatic flipbook' });
+          dom.flipbookStatus.textContent = 'shared animated gif';
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') {
+            dom.flipbookStatus.textContent = 'ready — choose gif or video';
+            return;
+          }
+        }
+      }
+
+      triggerDownloadBlob(blob, filename);
+      dom.flipbookStatus.textContent = `saved animated gif (${Math.round(blob.size / 1024)} kb)`;
+      showToast('downloaded animated gif');
+    } catch (_) {
+      dom.flipbookStatus.textContent = 'could not encode gif';
+    } finally {
+      dom.flipbookSaveGifBtn.disabled = false;
+    }
+  }
+
   function pickSupportedVideoMime() {
     if (typeof MediaRecorder === 'undefined') return null;
     const candidates = [
-      'video/mp4;codecs=avc1.42E01E',
-      'video/mp4',
       'video/webm;codecs=vp9',
       'video/webm;codecs=vp8',
-      'video/webm'
+      'video/webm',
+      'video/mp4'
     ];
     for (const mime of candidates) {
       if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(mime)) {
@@ -2537,153 +3042,37 @@
     return '';
   }
 
-  async function exportAnimatedFlipbook() {
-    closeAllPopovers();
-    if (state.isRenderingVideo) return;
-
-    const cfg = getLayoutConfig();
-    const activeSlots = [];
-    for (let i = 0; i < cfg.count; i++) {
-      if (state.slots[i]) activeSlots.push({ slot: state.slots[i], idx: i });
-    }
-    if (!activeSlots.length) {
-      showToast('capture at least 1 frame first');
-      return;
-    }
+  async function recordFlipbookVideo() {
+    const fb = state.flipbook;
+    if (fb.recording || !fb.frames.length) return;
 
     const mimeType = pickSupportedVideoMime();
-    if (mimeType === null || !HTMLCanvasElement.prototype.captureStream) {
-      showToast('video export is not supported in this browser — use download png');
+    if (mimeType === null || !dom.flipbookPreviewCanvas.captureStream) {
+      dom.flipbookStatus.textContent = 'video recording unsupported here — use save gif!';
       return;
     }
 
-    state.isRenderingVideo = true;
-    const prevBtnText = dom.exportFlipbookBtn.textContent;
-    dom.exportFlipbookBtn.disabled = true;
-    dom.exportFlipbookBtn.textContent = 'rendering…';
-    showToast('rendering animated flipbook video (~5s)…', 4000);
+    fb.recording = true;
+    fb.videoBlob = null;
+    dom.flipbookVideoReadyBtn.classList.add('is-hidden');
+    dom.flipbookSaveVideoBtn.disabled = true;
+    dom.flipbookSaveVideoBtn.textContent = 'recording…';
 
     try {
-      // Story-ready 9:16 vertical card (720x1280)
-      const W = 720;
-      const H = 1280;
-      const vidCanvas = document.createElement('canvas');
-      vidCanvas.width = W;
-      vidCanvas.height = H;
-      const ctx = vidCanvas.getContext('2d');
-
-      const colorCfg = getFrameColorConfig();
-      const cardX = 56;
-      const cardY = 120;
-      const cardW = W - 112;
-      const cardH = H - 240;
-      const photoPad = 36;
-      const photoW = cardW - photoPad * 2;
-      const photoH = Math.round(photoW * 1.18);
-      const photoX = cardX + photoPad;
-      const photoY = cardY + photoPad;
-
-      // Pre-render each filtered frame cleanly once so recording is locked at smooth 30fps
-      const renderedFrames = activeSlots.map(({ slot, idx }) => {
-        const fc = getFilteredSlotCanvas(slot, idx, photoW, photoH);
-        const frameBuf = document.createElement('canvas');
-        frameBuf.width = W;
-        frameBuf.height = H;
-        const fctx = frameBuf.getContext('2d');
-
-        // Kyoto green backdrop
-        fctx.fillStyle = '#288A3C';
-        fctx.fillRect(0, 0, W, H);
-
-        // Paper photo card with subtle shadow
-        fctx.save();
-        fctx.shadowColor = 'rgba(10, 42, 18, 0.38)';
-        fctx.shadowBlur = 32;
-        fctx.shadowOffsetY = 14;
-        fctx.fillStyle = colorCfg.bg;
-        fctx.fillRect(cardX, cardY, cardW, cardH);
-        fctx.restore();
-
-        // Subtle card pattern clip
-        fctx.save();
-        fctx.beginPath();
-        fctx.rect(cardX, cardY, cardW, cardH);
-        fctx.clip();
-        if (state.framePatternId === 'polka') {
-          fctx.fillStyle = colorCfg.polkaColor || colorCfg.alt;
-          for (let py = cardY + 14; py < cardY + cardH; py += 36) {
-            const off = (Math.floor(py / 36) % 2) * 18;
-            for (let px = cardX + 14 + off; px < cardX + cardW; px += 36) {
-              fctx.beginPath();
-              fctx.arc(px, py, 6.5, 0, Math.PI * 2);
-              fctx.fill();
-            }
-          }
-        }
-        fctx.restore();
-
-        // Photo rect
-        fctx.drawImage(fc, photoX, photoY, photoW, photoH);
-
-        if (state.showVignette) {
-          const vg = fctx.createRadialGradient(photoX + photoW / 2, photoY + photoH / 2, photoW * 0.34, photoX + photoW / 2, photoY + photoH / 2, photoH * 0.78);
-          vg.addColorStop(0, 'rgba(0,0,0,0)');
-          vg.addColorStop(1, 'rgba(12,6,4,0.42)');
-          fctx.fillStyle = vg;
-          fctx.fillRect(photoX, photoY, photoW, photoH);
-        }
-
-        if (state.showLightLeaks) {
-          drawLightLeakOnRect(fctx, photoX, photoY, photoW, photoH, idx);
-        }
-
-        if (state.showGrain) {
-          const gp = fctx.createPattern(getGrainTile(), 'repeat');
-          if (gp) {
-            fctx.globalAlpha = 0.55;
-            fctx.fillStyle = gp;
-            fctx.fillRect(photoX, photoY, photoW, photoH);
-            fctx.globalAlpha = 1;
-          }
-        }
-
-        // Frame index counter & LED date stamp
-        const retroDate = formatRetroDate();
-        if (state.showDateStamp) {
-          fctx.save();
-          fctx.font = '700 22px "Space Mono", monospace';
-          fctx.textAlign = 'right';
-          fctx.textBaseline = 'bottom';
-          fctx.shadowColor = 'rgba(255, 118, 24, 0.85)';
-          fctx.shadowBlur = 10;
-          fctx.fillStyle = '#FF8B38';
-          fctx.fillText(retroDate, photoX + photoW - 16, photoY + photoH - 14);
-          fctx.restore();
-        }
-
-        // Caption chin
-        const chinY = photoY + photoH;
-        const chinH = cardY + cardH - chinY;
-        const fontCfg = CAPTION_FONTS[state.captionFont] || CAPTION_FONTS.typewriter;
-        const cap = (state.caption || '').trim();
-        fctx.fillStyle = colorCfg.ink;
-        fctx.textAlign = 'center';
-        fctx.textBaseline = 'middle';
-        if (cap) {
-          fctx.font = fontCfg.css;
-          fctx.fillText(fontCfg.uppercase ? cap.toUpperCase() : cap, W / 2, chinY + chinH * 0.44, cardW - 60);
-        }
-        fctx.globalAlpha = 0.6;
-        fctx.font = '700 14px "Space Mono", monospace';
-        fctx.fillText(`0${idx + 1} / 0${activeSlots.length} · SNAPMATIC`, W / 2, chinY + chinH * 0.76);
-        fctx.globalAlpha = 1;
-
-        return frameBuf;
-      });
-
-      const stream = vidCanvas.captureStream(30);
+      // Restart preview from frame 0 while recording the actively painted DOM canvas
+      fb.startTime = performance.now();
+      const stream = dom.flipbookPreviewCanvas.captureStream(30);
       const chunks = [];
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4500000 }) : new MediaRecorder(stream);
+
+      let recorder;
+      try {
+        recorder = mimeType
+          ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 3500000 })
+          : new MediaRecorder(stream);
+      } catch (_) {
+        recorder = new MediaRecorder(stream);
+      }
+
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) chunks.push(ev.data);
       };
@@ -2692,49 +3081,68 @@
         recorder.onstop = resolve;
       });
 
-      recorder.start();
-      const loops = activeSlots.length === 1 ? 4 : 3;
-      const frameHoldMs = 540;
+      // Timeslice 200ms ensures continuous flushing on Chrome, Android, and Safari
+      recorder.start(200);
 
-      for (let loop = 0; loop < loops; loop++) {
-        for (let f = 0; f < renderedFrames.length; f++) {
-          ctx.drawImage(renderedFrames[f], 0, 0);
-          await sleep(frameHoldMs);
-          // Brief crisp analog film-gate flash between cuts
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
-          ctx.fillRect(photoX, photoY, photoW, photoH);
-          await sleep(60);
-        }
+      const loops = fb.frames.length === 1 ? 4 : 3;
+      const loopDur = fb.frames.length * fb.speedMs;
+
+      for (let l = 1; l <= loops; l++) {
+        if (!fb.open) break;
+        dom.flipbookStatus.textContent = `recording video (loop ${l} / ${loops})…`;
+        await sleep(loopDur);
       }
 
-      recorder.stop();
+      if (recorder.state !== 'inactive') {
+        recorder.stop();
+      }
       await donePromise;
       stream.getTracks().forEach((t) => t.stop());
 
-      const outType = (chunks[0] && chunks[0].type) || mimeType || 'video/webm';
-      const ext = outType.includes('mp4') ? 'mp4' : 'webm';
-      const blob = new Blob(chunks, { type: outType });
-      const filename = makeStripFilename().replace('.png', `-flipbook.${ext}`);
+      if (!fb.open) return;
 
-      const file = new File([blob], filename, { type: outType });
-      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-        try {
-          await navigator.share({ files: [file], title: 'snapmatic flipbook' });
-          return;
-        } catch (err) {
-          if (err && err.name === 'AbortError') return;
-        }
+      const outType = (chunks[0] && chunks[0].type) || recorder.mimeType || mimeType || 'video/webm';
+      const blob = new Blob(chunks, { type: outType });
+      if (!blob.size) {
+        dom.flipbookStatus.textContent = 'browser returned empty video — use save gif instead!';
+        return;
       }
 
-      triggerDownloadBlob(blob, filename);
-      showToast(`saved animated flipbook (.${ext})`);
+      fb.videoBlob = blob;
+      fb.videoExt = outType.includes('mp4') ? 'mp4' : 'webm';
+      dom.flipbookVideoReadyBtn.textContent = navigator.share ? `☞ share / save .${fb.videoExt}` : `☞ download .${fb.videoExt}`;
+      dom.flipbookVideoReadyBtn.classList.remove('is-hidden');
+      dom.flipbookStatus.textContent = `video ready (${Math.round(blob.size / 1024)} kb) — tap button to save`;
+
+      // Automatically trigger download on desktop where user gesture isn't restricted
+      if (!navigator.share) {
+        triggerDownloadBlob(blob, makeStripFilename().replace('.png', `-flipbook.${fb.videoExt}`));
+      }
     } catch (_) {
-      showToast('could not render flipbook video in this browser');
+      dom.flipbookStatus.textContent = 'video recording failed here — use save gif!';
     } finally {
-      state.isRenderingVideo = false;
-      dom.exportFlipbookBtn.disabled = false;
-      dom.exportFlipbookBtn.textContent = prevBtnText;
+      fb.recording = false;
+      dom.flipbookSaveVideoBtn.disabled = false;
+      dom.flipbookSaveVideoBtn.textContent = 'record again';
     }
+  }
+
+  async function downloadOrShareRecordedVideo() {
+    const fb = state.flipbook;
+    if (!fb.videoBlob) return;
+    const filename = makeStripFilename().replace('.png', `-flipbook.${fb.videoExt}`);
+    const file = new File([fb.videoBlob], filename, { type: fb.videoBlob.type || 'video/webm' });
+
+    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: 'snapmatic flipbook video' });
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    triggerDownloadBlob(fb.videoBlob, filename);
+    showToast(`downloaded flipbook (.${fb.videoExt})`);
   }
 
   /* ==================== FULL-RES LOCAL GALLERY (IndexedDB, ZERO CLOUD) ==================== */
@@ -4191,9 +4599,31 @@
     });
 
     dom.downloadPngBtn.addEventListener('click', downloadCurrentStrip);
-    if (dom.exportFlipbookBtn) dom.exportFlipbookBtn.addEventListener('click', exportAnimatedFlipbook);
+    if (dom.exportFlipbookBtn) dom.exportFlipbookBtn.addEventListener('click', openFlipbookModal);
     if (dom.exportPrintSheetBtn) dom.exportPrintSheetBtn.addEventListener('click', exportPrintSheet4x6);
     dom.shareStripBtn.addEventListener('click', shareCurrentStrip);
+
+    // Flipbook Preview Modal controls
+    if (dom.closeFlipbookModalBtn) dom.closeFlipbookModalBtn.addEventListener('click', closeFlipbookModal);
+    if (dom.flipbookModal) {
+      dom.flipbookModal.addEventListener('click', (e) => {
+        if (e.target === dom.flipbookModal) closeFlipbookModal();
+      });
+    }
+    if (dom.flipbookSpeedSelector) {
+      dom.flipbookSpeedSelector.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-speed]');
+        if (!btn) return;
+        state.flipbook.speedMs = Number(btn.dataset.speed) || 500;
+        dom.flipbookSpeedSelector.querySelectorAll('[data-speed]').forEach((b) => {
+          b.classList.toggle('is-active', b === btn);
+        });
+        state.flipbook.startTime = performance.now();
+      });
+    }
+    if (dom.flipbookSaveGifBtn) dom.flipbookSaveGifBtn.addEventListener('click', saveFlipbookGif);
+    if (dom.flipbookSaveVideoBtn) dom.flipbookSaveVideoBtn.addEventListener('click', recordFlipbookVideo);
+    if (dom.flipbookVideoReadyBtn) dom.flipbookVideoReadyBtn.addEventListener('click', downloadOrShareRecordedVideo);
     dom.saveGalleryBtn.addEventListener('click', () => {
       saveCanvasToLocalGallery(createExportCanvas(), true);
     });
@@ -4352,6 +4782,7 @@
         deleteSticker(state.selectedStickerId);
       } else if (e.key === 'Escape') {
         closeAllPopovers();
+        closeFlipbookModal();
         closeTogetherModal();
         closeGalleryDrawer();
         closeLightbox();

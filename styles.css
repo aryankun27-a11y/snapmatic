@@ -1951,6 +1951,53 @@ button:disabled {
   gap: 8px;
 }
 
+/* Flipbook Preview Modal */
+.flipbook-modal {
+  width: min(400px, 94vw);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.flipbook-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--green-dark);
+  border: 1px solid var(--line);
+  padding: 12px;
+}
+
+#flipbookPreviewCanvas {
+  display: block;
+  max-width: 100%;
+  max-height: 48dvh;
+  width: auto;
+  height: auto;
+  box-shadow: var(--paper-shadow);
+}
+
+.flipbook-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.flipbook-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.flipbook-actions button {
+  flex: 1;
+  min-width: 120px;
+}
+
+.flipbook-status {
+  text-align: center;
+}
+
 /* ==================== TOASTS ==================== */
 .toast-container {
   position: fixed;
