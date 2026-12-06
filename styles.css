@@ -1447,10 +1447,13 @@ body.is-modal-open {
 }
 
 .canvas-stage-inner {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   width: 100%;
+  overflow: hidden;
+  touch-action: none;
 }
 
 #stripCanvas {
@@ -1460,6 +1463,10 @@ body.is-modal-open {
   width: auto;
   height: auto;
   box-shadow: var(--paper-shadow);
+  transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  transform-origin: center center;
+  will-change: transform;
+  backface-visibility: hidden;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -1468,6 +1475,31 @@ body.is-modal-open {
 
 #stripCanvas.is-drawing {
   cursor: crosshair;
+}
+
+.studio-zoom-pill {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 6;
+  padding: 5px 10px;
+  background: rgba(16, 23, 18, 0.84);
+  border: 1px solid rgba(246, 234, 40, 0.82);
+  color: var(--yellow);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.studio-zoom-pill:hover,
+.studio-zoom-pill:active,
+.studio-zoom-pill.is-zoomed {
+  background: var(--yellow);
+  color: var(--ink);
 }
 
 .canvas-hint {
@@ -1589,8 +1621,12 @@ body.is-modal-open {
   flex: 1;
 }
 
-.doodle-active-pill {
-  flex-shrink: 0;
+.doodle-gesture-tip {
+  margin: -8px 0 0;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  color: rgba(255, 255, 255, 0.68);
+  text-align: center;
 }
 
 .brush-size-dot {
@@ -2847,6 +2883,15 @@ body.is-modal-open {
     flex-wrap: nowrap;
   }
 
+  .studio-bar .dock-popover {
+    z-index: 60;
+    padding: 10px 14px;
+  }
+
+  .studio-bar .pop-action-btn {
+    min-height: 36px;
+  }
+
   .studio-bar-left,
   .studio-bar-right {
     gap: 8px;
@@ -2877,6 +2922,12 @@ body.is-modal-open {
     align-items: center;
     justify-content: center;
     overflow: hidden;
+    transition: flex-basis 0.18s ease, height 0.18s ease;
+  }
+
+  .studio-workspace.is-doodle-tab .studio-canvas-stage {
+    flex: 0 0 54%;
+    height: 54%;
   }
 
   .canvas-stage-inner {
@@ -2885,6 +2936,14 @@ body.is-modal-open {
     width: 100%;
     min-height: 0;
     overflow: hidden;
+    touch-action: none;
+  }
+
+  .studio-zoom-pill {
+    right: 6px;
+    bottom: 6px;
+    padding: 4px 9px;
+    font-size: 0.66rem;
   }
 
   #stripCanvas {

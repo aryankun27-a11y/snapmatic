@@ -812,12 +812,14 @@
     isCapturing: false,
     captureAbort: false,
     retakeSlotIndex: null,
+    retakeReturnToStudio: false,
     swapSourceSlotIndex: null,
     uploadTargetSlotIndex: null,
     selectedSlotBarIndex: null,
     userChoseSplit: false,
 
     // Studio Styling
+    activeStudioTab: 'frame',
     frameColorId: 'cream',
     customPaperHex: '#FAF8F2',
     framePatternId: 'solid',
@@ -843,17 +845,33 @@
     doodles: [],
     doodleRedoStack: [],
     activeStroke: null,
+    activeStrokeStartedAt: 0,
 
     // Canvas caches & interaction
     baseStripCanvas: null,
     doodleLayerCanvas: null,
+    doodleScratchCanvas: null,
+    doodleCacheDirty: true,
     baseDirty: true,
+    studioRenderRaf: 0,
+    studioZoom: 1,
+    studioZoomCurrent: 1,
+    studioZoomMax: 4,
+    studioPanX: 0,
+    studioPanY: 0,
+    studioPanXCurrent: 0,
+    studioPanYCurrent: 0,
+    studioViewportRaf: 0,
+    studioViewportLastTs: 0,
     grainTile: null,
     exposureLutCache: new Map(),
     filteredCache: new Map(),
     dragOp: null,
     activePointers: new Map(),
+    stagePointers: new Map(),
     pinchOp: null,
+    stagePinchOp: null,
+    stagePanOp: null,
     stripRevision: 0,
     lastSavedStripRevision: -1,
     hasExportedCurrentRoll: false,
@@ -936,7 +954,7 @@
     'studioView', 'backToBoothBtn', 'studioMoreBtn', 'studioMorePopover', 'studioMore2pDivider', 'newSessionBtn', 'resetStudioBtn', 'syncStyleBtn', 'resyncFramesBtn',
     'exportPopoverBtn', 'exportPopover', 'downloadPngBtn', 'exportFlipbookBtn', 'exportPrintSheetBtn',
     'shareStripBtn', 'shareStripLabel', 'saveGalleryBtn',
-    'stripCanvas', 'compareOrigBtn', 'studioRetakeRow', 'canvasHint',
+    'studioWorkspace', 'canvasStageInner', 'stripCanvas', 'studioZoomBtn', 'compareOrigBtn', 'studioRetakeRow', 'canvasHint',
     'studioLayoutSelector', 'studioTogetherSplitWrap', 'studioSplitSelector', 'studioSwapSidesBtn',
     'frameColorSwatches', 'customFrameColorInput', 'framePatternList', 'captionInput', 'captionFontSelector',
     'dateStampToggle', 'grainToggle', 'vignetteToggle', 'lightLeakToggle', 'hallmarkToggle',
@@ -947,7 +965,7 @@
     'stickerFlipBtn', 'stickerDuplicateBtn', 'stickerDeleteBtn',
     'stickerScaleSlider', 'stickerScaleValue', 'stickerRotateSlider', 'stickerRotateValue',
     'stickerUndoBtn', 'stickerRedoBtn', 'clearStickersBtn',
-    'doodleActiveToggle', 'doodleToolSelector', 'doodleColorSwatches',
+    'doodleToolSelector', 'doodleColorSwatches',
     'brushSizeSlider', 'brushSizeValue', 'brushSizePreview',
     'doodleUndoBtn', 'doodleRedoBtn', 'doodleClearBtn',
     'popoverBackdrop', 'printRevealOverlay', 'printRevealImg',
@@ -1718,6 +1736,7 @@
 
   function clearRetakeMode() {
     state.retakeSlotIndex = null;
+    state.retakeReturnToStudio = false;
     if (state.swapSourceSlotIndex === null) {
       dom.retakeBanner.classList.add('is-hidden');
     }
@@ -1727,11 +1746,13 @@
 
   function enterRetakeMode(slotIndex) {
     if (state.isCapturing) return;
+    const fromStudio = state.view === 'studio';
     state.swapSourceSlotIndex = null;
     state.retakeSlotIndex = slotIndex;
+    state.retakeReturnToStudio = fromStudio;
     dom.retakeBannerText.textContent = `retaking frame #${slotIndex + 1}`;
     dom.retakeBanner.classList.remove('is-hidden');
-    if (state.view === 'studio') {
+    if (fromStudio) {
       switchView('booth');
     }
     renderFilmTray();
@@ -1987,6 +2008,9 @@
 
     if (shouldClear) {
       state.slots = [null, null, null, null];
+      state.p2p.pendingRemoteFrames.clear();
+      clearStripDecorations({ resetTab: true, resetView: true });
+      markStripChanged();
       invalidateCanvasCache();
       renderFilmTray();
     }
@@ -2014,6 +2038,7 @@
       // Case 1: Retake single slot
       if (retakeSlot !== null) {
         const slotIdx = planSlots[0];
+        const returnToStudio = state.retakeReturnToStudio;
         if (countdownSecs > 0) {
           const poseCue = activePoses && activePoses[0] ? ` · ${activePoses[0]}` : '';
           const ok = await runCountdown(countdownSecs, `retaking #${slotIdx + 1}${poseCue}`, performance.now() + countdownSecs * 1000);
@@ -2023,6 +2048,12 @@
         clearRetakeMode();
         if (state.mode === 'together' && state.p2p.connected) {
           await waitForPendingRemoteFrames([slotIdx], 3500);
+        } else if (returnToStudio) {
+          await sleep(320);
+        }
+        if (returnToStudio && !state.captureAbort) {
+          switchView('studio');
+          showToast(`frame #${slotIdx + 1} updated`);
         }
         return;
       }
@@ -2266,7 +2297,35 @@
   /* ==================== NON-DESTRUCTIVE 2X HD STRIP RENDERING ENGINE ==================== */
   function invalidateCanvasCache() {
     state.baseDirty = true;
+    state.doodleCacheDirty = true;
     state.filteredCache.clear();
+  }
+
+  function invalidateDoodleCache() {
+    state.doodleCacheDirty = true;
+  }
+
+  function clearStripDecorations({ resetTab = false, resetView = false } = {}) {
+    state.stickers = [];
+    state.stickerUndoStack = [];
+    state.stickerRedoStack = [];
+    state.selectedStickerId = null;
+    state.doodles = [];
+    state.doodleRedoStack = [];
+    state.activeStroke = null;
+    state.activeStrokeStartedAt = 0;
+    state.dragOp = null;
+    state.pinchOp = null;
+    state.stagePinchOp = null;
+    state.stagePanOp = null;
+    state.activePointers.clear();
+    state.stagePointers.clear();
+    invalidateDoodleCache();
+    setDoodleMode(false);
+    updateStickerHistoryButtons();
+    updateDoodleHistoryButtons();
+    if (resetView) resetStudioViewport(true);
+    if (resetTab) setActiveStudioTab('frame');
   }
 
   // Smooth neutral luminance film grain tile (composited with soft-light)
@@ -2793,8 +2852,9 @@
     const pos = getStickerWorldPos(sticker, cfg);
     const { hw, hh } = getStickerBounds(sticker);
     const ratio = getCanvasDisplayRatio();
-    const r = Math.max(22, Math.round(14 * ratio));
-    const lw = Math.max(3, Math.round(2 * ratio));
+    const maxSafeR = Math.max(16, Math.min(hw, hh) * 0.42);
+    const r = Math.min(maxSafeR, Math.max(18, Math.round(11 * ratio)));
+    const lw = Math.max(3, Math.min(9, Math.round(1.8 * ratio)));
     const iconArm = Math.round(r * 0.36);
 
     ctx.save();
@@ -2863,18 +2923,40 @@
     ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
     ctx.drawImage(base, 0, 0);
 
-    // Draw saved + active doodles onto dedicated transparent layer so eraser never erases photos
-    const allStrokes = state.activeStroke ? state.doodles.concat([state.activeStroke]) : state.doodles;
-    if (allStrokes.length) {
+    // Cached committed doodles layer so live drawing stays 60fps without re-stroking history at 2x HD
+    const hasCommitted = state.doodles.length > 0;
+    const hasActive = !forExport && Boolean(state.activeStroke);
+    if (hasCommitted || hasActive) {
       if (!state.doodleLayerCanvas) state.doodleLayerCanvas = document.createElement('canvas');
       if (state.doodleLayerCanvas.width !== base.width || state.doodleLayerCanvas.height !== base.height) {
         state.doodleLayerCanvas.width = base.width;
         state.doodleLayerCanvas.height = base.height;
+        state.doodleCacheDirty = true;
       }
-      const dctx = state.doodleLayerCanvas.getContext('2d');
-      dctx.clearRect(0, 0, base.width, base.height);
-      drawDoodlesOnCtx(dctx, allStrokes, base.width, base.height);
-      ctx.drawImage(state.doodleLayerCanvas, 0, 0);
+      if (state.doodleCacheDirty) {
+        const dctx = state.doodleLayerCanvas.getContext('2d');
+        dctx.clearRect(0, 0, base.width, base.height);
+        if (hasCommitted) {
+          drawDoodlesOnCtx(dctx, state.doodles, base.width, base.height);
+        }
+        state.doodleCacheDirty = false;
+      }
+
+      if (hasActive && state.activeStroke.tool === 'eraser') {
+        if (!state.doodleScratchCanvas) state.doodleScratchCanvas = document.createElement('canvas');
+        if (state.doodleScratchCanvas.width !== base.width || state.doodleScratchCanvas.height !== base.height) {
+          state.doodleScratchCanvas.width = base.width;
+          state.doodleScratchCanvas.height = base.height;
+        }
+        const sctx = state.doodleScratchCanvas.getContext('2d');
+        sctx.clearRect(0, 0, base.width, base.height);
+        if (hasCommitted) sctx.drawImage(state.doodleLayerCanvas, 0, 0);
+        drawDoodlesOnCtx(sctx, [state.activeStroke], base.width, base.height);
+        ctx.drawImage(state.doodleScratchCanvas, 0, 0);
+      } else {
+        if (hasCommitted) ctx.drawImage(state.doodleLayerCanvas, 0, 0);
+        if (hasActive) drawDoodlesOnCtx(ctx, [state.activeStroke], base.width, base.height);
+      }
     }
 
     const cfg = getLayoutConfig();
@@ -2892,9 +2974,151 @@
   }
 
   function renderStudioCanvas() {
+    if (state.studioRenderRaf) {
+      cancelAnimationFrame(state.studioRenderRaf);
+      state.studioRenderRaf = 0;
+    }
     if (state.view !== 'studio') return;
     renderStripToCanvas(dom.stripCanvas, false);
     updateSelectedStickerBar();
+  }
+
+  function scheduleStudioRender() {
+    if (state.view !== 'studio' || state.studioRenderRaf) return;
+    state.studioRenderRaf = requestAnimationFrame(() => {
+      state.studioRenderRaf = 0;
+      if (state.view !== 'studio') return;
+      renderStripToCanvas(dom.stripCanvas, false);
+    });
+  }
+
+  /* ==================== STUDIO VIEWPORT PINCH-ZOOM & PAN ENGINE ==================== */
+  function clampStudioPan(zoom, panX, panY) {
+    if (zoom <= 1.005 || !dom.stripCanvas || !dom.canvasStageInner) {
+      return { x: 0, y: 0 };
+    }
+    const stageW = dom.canvasStageInner.clientWidth || 300;
+    const stageH = dom.canvasStageInner.clientHeight || 300;
+    const baseW = dom.stripCanvas.offsetWidth || stageW;
+    const baseH = dom.stripCanvas.offsetHeight || stageH;
+    const maxX = Math.max(0, (baseW * zoom - stageW) / 2 + 24);
+    const maxY = Math.max(0, (baseH * zoom - stageH) / 2 + 28);
+    return {
+      x: Math.max(-maxX, Math.min(maxX, panX)),
+      y: Math.max(-maxY, Math.min(maxY, panY))
+    };
+  }
+
+  function applyStudioViewportTransform() {
+    if (!dom.stripCanvas) return;
+    const z = Math.max(1, state.studioZoomCurrent);
+    const tx = z <= 1.002 ? 0 : state.studioPanXCurrent;
+    const ty = z <= 1.002 ? 0 : state.studioPanYCurrent;
+    dom.stripCanvas.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale3d(${z.toFixed(4)}, ${z.toFixed(4)}, 1)`;
+  }
+
+  function updateStudioZoomUI() {
+    if (!dom.studioZoomBtn) return;
+    const zoomed = state.studioZoom > 1.05 || state.studioZoomCurrent > 1.05;
+    dom.studioZoomBtn.classList.toggle('is-zoomed', zoomed);
+    if (zoomed) {
+      dom.studioZoomBtn.textContent = `${Math.max(1.1, state.studioZoomCurrent).toFixed(1)}× · fit`;
+      dom.studioZoomBtn.title = 'Tap to fit full strip';
+    } else {
+      dom.studioZoomBtn.textContent = 'zoom 2×';
+      dom.studioZoomBtn.title = 'Zoom into strip for easier doodling and stickers';
+    }
+  }
+
+  function stopStudioViewportAnim() {
+    if (state.studioViewportRaf) {
+      cancelAnimationFrame(state.studioViewportRaf);
+      state.studioViewportRaf = 0;
+    }
+    state.studioViewportLastTs = 0;
+  }
+
+  function stepStudioViewportAnim(ts) {
+    state.studioViewportRaf = 0;
+    const dt = state.studioViewportLastTs
+      ? Math.min(0.05, Math.max(0.001, (ts - state.studioViewportLastTs) / 1000))
+      : 1 / 60;
+    state.studioViewportLastTs = ts;
+
+    const dz = state.studioZoom - state.studioZoomCurrent;
+    const dx = state.studioPanX - state.studioPanXCurrent;
+    const dy = state.studioPanY - state.studioPanYCurrent;
+
+    if (Math.abs(dz) < 0.0015 && Math.abs(dx) < 0.35 && Math.abs(dy) < 0.35) {
+      state.studioZoomCurrent = state.studioZoom;
+      state.studioPanXCurrent = state.studioPanX;
+      state.studioPanYCurrent = state.studioPanY;
+      state.studioViewportLastTs = 0;
+      applyStudioViewportTransform();
+      updateStudioZoomUI();
+      if (state.selectedStickerId) scheduleStudioRender();
+      return;
+    }
+
+    const activeGesture = Boolean(state.stagePinchOp || state.stagePanOp);
+    const speed = activeGesture ? 38 : 16;
+    const alpha = 1 - Math.exp(-dt * speed);
+    state.studioZoomCurrent += dz * alpha;
+    state.studioPanXCurrent += dx * alpha;
+    state.studioPanYCurrent += dy * alpha;
+    applyStudioViewportTransform();
+    updateStudioZoomUI();
+
+    state.studioViewportRaf = requestAnimationFrame(stepStudioViewportAnim);
+  }
+
+  function setStudioViewport(nextZoom, nextPanX = state.studioPanX, nextPanY = state.studioPanY, immediate = false) {
+    let z = Number(nextZoom);
+    if (!Number.isFinite(z)) z = 1;
+    z = Math.min(state.studioZoomMax, Math.max(1, z));
+    if (z < 1.01) z = 1;
+
+    const clampedPan = clampStudioPan(z, Number.isFinite(nextPanX) ? nextPanX : 0, Number.isFinite(nextPanY) ? nextPanY : 0);
+    state.studioZoom = z;
+    state.studioPanX = clampedPan.x;
+    state.studioPanY = clampedPan.y;
+
+    if (immediate) {
+      stopStudioViewportAnim();
+      state.studioZoomCurrent = z;
+      state.studioPanXCurrent = clampedPan.x;
+      state.studioPanYCurrent = clampedPan.y;
+      applyStudioViewportTransform();
+      updateStudioZoomUI();
+      return;
+    }
+
+    if (!state.studioViewportRaf) {
+      state.studioViewportLastTs = 0;
+      state.studioViewportRaf = requestAnimationFrame(stepStudioViewportAnim);
+    }
+  }
+
+  function resetStudioViewport(immediate = false) {
+    setStudioViewport(1, 0, 0, immediate);
+  }
+
+  function computeSmartStudioZoom() {
+    if (!dom.stripCanvas || !dom.canvasStageInner) return 2.4;
+    const stageW = dom.canvasStageInner.clientWidth || 320;
+    const baseW = dom.stripCanvas.offsetWidth || 100;
+    // Scale narrow vertical strips so each photo fills ~72% of phone screen width for comfortable finger drawing
+    const ideal = (stageW * 0.72) / Math.max(40, baseW);
+    return Math.max(2.0, Math.min(3.2, Number(ideal.toFixed(2))));
+  }
+
+  function toggleStudioZoom() {
+    if (state.studioZoom > 1.05) {
+      resetStudioViewport(false);
+    } else {
+      const z = computeSmartStudioZoom();
+      setStudioViewport(z, 0, 0, false);
+    }
   }
 
   /* ==================== INTERACTIVE CANVAS POINTER ENGINE ==================== */
@@ -2972,126 +3196,257 @@
     renderStudioCanvas();
   }
 
+  function isAnyPopoverOpen() {
+    return Boolean(document.querySelector('.dock-popover:not(.is-hidden)'));
+  }
+
+  function isClientPointOnStripCanvas(clientX, clientY) {
+    if (!dom.stripCanvas) return false;
+    const r = dom.stripCanvas.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+  }
+
+  function getStageMidpoint(p0, p1) {
+    const stageRect = dom.canvasStageInner.getBoundingClientRect();
+    return {
+      x: (p0.clientX + p1.clientX) / 2 - (stageRect.left + stageRect.width / 2),
+      y: (p0.clientY + p1.clientY) / 2 - (stageRect.top + stageRect.height / 2),
+      stageRect
+    };
+  }
+
+  function beginStagePinchGesture() {
+    const pts = Array.from(state.stagePointers.values());
+    if (pts.length < 2) return;
+    const [p0, p1] = pts;
+    const startDist = Math.max(12, Math.hypot(p1.clientX - p0.clientX, p1.clientY - p0.clientY));
+    const mid = getStageMidpoint(p0, p1);
+    const refSpan = Math.max(140, Math.min(mid.stageRect.width || 300, mid.stageRect.height || 300) * 0.58);
+    state.stagePinchOp = {
+      startDist,
+      startZoom: state.studioZoomCurrent,
+      startPanX: state.studioPanXCurrent,
+      startPanY: state.studioPanYCurrent,
+      startMidX: mid.x,
+      startMidY: mid.y,
+      refSpan
+    };
+  }
+
   function handleCanvasPointerDown(ev) {
+    if (ev.target && ev.target.closest('#studioZoomBtn')) return;
+    if (isAnyPopoverOpen()) {
+      closeAllPopovers();
+      return;
+    }
+
     ev.preventDefault();
-    try { dom.stripCanvas.setPointerCapture(ev.pointerId); } catch (_) {}
+    const captureEl = dom.canvasStageInner || dom.stripCanvas;
+    try { captureEl.setPointerCapture(ev.pointerId); } catch (_) {}
+
     const pt = getCanvasCoords(ev);
     const cfg = getLayoutConfig();
     state.activePointers.set(ev.pointerId, pt);
+    state.stagePointers.set(ev.pointerId, { clientX: ev.clientX, clientY: ev.clientY });
 
-    // Two-finger pinch-to-zoom & rotate on touchscreens
-    if (!state.doodleMode && state.activePointers.size === 2) {
-      let target = state.stickers.find((s) => s.id === state.selectedStickerId);
-      if (!target) {
-        const pts = Array.from(state.activePointers.values());
-        for (let i = state.stickers.length - 1; i >= 0; i--) {
-          if (pointHitsSticker(pts[0], state.stickers[i]) || pointHitsSticker(pts[1], state.stickers[i])) {
-            target = state.stickers[i];
-            state.selectedStickerId = target.id;
-            bringStickerToFront(target.id, false);
-            break;
+    // 3+ fingers -> reset active gestures cleanly
+    if (state.stagePointers.size > 2) {
+      if (state.activeStroke) {
+        state.activeStroke = null;
+        scheduleStudioRender();
+      }
+      state.stagePinchOp = null;
+      state.stagePanOp = null;
+      state.pinchOp = null;
+      state.dragOp = null;
+      return;
+    }
+
+    // Two-finger gesture: sticker pinch (on Stickers tab if hitting/selecting a sticker) OR Studio zoom & pan
+    if (state.stagePointers.size === 2) {
+      // Discard any stray finger-1 doodle stroke started right before finger-2 landed
+      if (state.activeStroke) {
+        state.activeStroke = null;
+        state.activeStrokeStartedAt = 0;
+        scheduleStudioRender();
+      }
+      state.stagePanOp = null;
+      state.dragOp = null;
+
+      if (!state.doodleMode && state.activeStudioTab === 'stickers') {
+        let target = state.stickers.find((s) => s.id === state.selectedStickerId);
+        if (!target) {
+          const pts = Array.from(state.activePointers.values());
+          for (let i = state.stickers.length - 1; i >= 0; i--) {
+            if (pointHitsSticker(pts[0], state.stickers[i]) || pointHitsSticker(pts[1], state.stickers[i])) {
+              target = state.stickers[i];
+              state.selectedStickerId = target.id;
+              bringStickerToFront(target.id, false);
+              break;
+            }
+          }
+        }
+        if (target) {
+          const m = getTwoPointerMetrics();
+          const pos = getStickerWorldPos(target, cfg);
+          state.stagePinchOp = null;
+          state.pinchOp = {
+            sticker: target,
+            snapshotBefore: cloneStickersSnapshot(),
+            moved: false,
+            startDist: m.dist,
+            startAngle: m.angle,
+            startMidX: m.midX,
+            startMidY: m.midY,
+            origX: pos.x,
+            origY: pos.y,
+            origScale: target.scale,
+            origRot: target.rotation
+          };
+          renderStudioCanvas();
+          return;
+        }
+      }
+
+      // Studio strip pinch-to-zoom & 2-finger pan
+      state.pinchOp = null;
+      beginStagePinchGesture();
+      return;
+    }
+
+    const onCanvas = isClientPointOnStripCanvas(ev.clientX, ev.clientY);
+
+    if (state.doodleMode) {
+      if (onCanvas) {
+        state.selectedStickerId = null;
+        state.activeStrokeStartedAt = performance.now();
+        state.activeStroke = {
+          tool: state.doodleTool,
+          color: state.doodleColor,
+          sizeNorm: (state.brushSize * 1.4 * DESIGN_SCALE) / cfg.width,
+          points: [{ nx: pt.x / cfg.width, ny: pt.y / cfg.height }]
+        };
+        scheduleStudioRender();
+      } else if (state.studioZoomCurrent > 1.05) {
+        state.stagePanOp = {
+          startX: ev.clientX,
+          startY: ev.clientY,
+          origPanX: state.studioPanXCurrent,
+          origPanY: state.studioPanYCurrent,
+          moved: false
+        };
+      }
+      return;
+    }
+
+    if (onCanvas) {
+      const ratio = getCanvasDisplayRatio();
+      const canvasRect = dom.stripCanvas.getBoundingClientRect();
+
+      // 1) Check selected sticker handles first (capped so handles never swallow small stickers on mobile)
+      if (state.selectedStickerId) {
+        const sel = state.stickers.find((s) => s.id === state.selectedStickerId);
+        if (sel) {
+          const { hw, hh } = getStickerBounds(sel);
+          const pos = getStickerWorldPos(sel, cfg);
+          const safeHit = Math.max(22, Math.min(Math.round(18 * ratio), Math.min(hw, hh) * 0.48));
+          const delPos = getStickerHandleWorldPos(sel, hw, -hh, cfg);
+          const distToDel = Math.hypot(pt.x - delPos.x, pt.y - delPos.y);
+          const distToCenter = Math.hypot(pt.x - pos.x, pt.y - pos.y);
+          if (distToDel <= safeHit && (canvasRect.width >= 150 || distToDel < distToCenter)) {
+            deleteSticker(sel.id);
+            return;
+          }
+          const transPos = getStickerHandleWorldPos(sel, hw, hh, cfg);
+          const distToTrans = Math.hypot(pt.x - transPos.x, pt.y - transPos.y);
+          if (distToTrans <= safeHit + 5 && (canvasRect.width >= 150 || distToTrans < distToCenter)) {
+            state.dragOp = {
+              type: 'transform',
+              sticker: sel,
+              snapshotBefore: cloneStickersSnapshot(),
+              moved: false,
+              origScale: sel.scale,
+              origRot: sel.rotation,
+              startDist: Math.max(12, Math.hypot(pt.x - pos.x, pt.y - pos.y)),
+              startAngle: Math.atan2(pt.y - pos.y, pt.x - pos.x)
+            };
+            return;
           }
         }
       }
-      if (target) {
-        const m = getTwoPointerMetrics();
-        const pos = getStickerWorldPos(target, cfg);
-        state.dragOp = null;
-        state.pinchOp = {
-          sticker: target,
-          snapshotBefore: cloneStickersSnapshot(),
-          moved: false,
-          startDist: m.dist,
-          startAngle: m.angle,
-          startMidX: m.midX,
-          startMidY: m.midY,
-          origX: pos.x,
-          origY: pos.y,
-          origScale: target.scale,
-          origRot: target.rotation
-        };
-        renderStudioCanvas();
-      }
-      return;
-    }
 
-    if (state.doodleMode) {
-      if (state.activePointers.size > 1) return;
-      state.selectedStickerId = null;
-      state.activeStroke = {
-        tool: state.doodleTool,
-        color: state.doodleColor,
-        sizeNorm: (state.brushSize * 1.4 * DESIGN_SCALE) / cfg.width,
-        points: [{ nx: pt.x / cfg.width, ny: pt.y / cfg.height }]
-      };
-      renderStudioCanvas();
-      return;
-    }
-
-    const hitRadius = Math.max(36, Math.round(24 * getCanvasDisplayRatio()));
-
-    // 1) Check selected sticker handles first
-    if (state.selectedStickerId) {
-      const sel = state.stickers.find((s) => s.id === state.selectedStickerId);
-      if (sel) {
-        const { hw, hh } = getStickerBounds(sel);
-        const delPos = getStickerHandleWorldPos(sel, hw, -hh, cfg);
-        if (Math.hypot(pt.x - delPos.x, pt.y - delPos.y) <= hitRadius) {
-          deleteSticker(sel.id);
-          return;
-        }
-        const transPos = getStickerHandleWorldPos(sel, hw, hh, cfg);
-        if (Math.hypot(pt.x - transPos.x, pt.y - transPos.y) <= hitRadius + 6) {
-          const pos = getStickerWorldPos(sel, cfg);
+      // 2) Hit-test stickers from top to bottom
+      for (let i = state.stickers.length - 1; i >= 0; i--) {
+        const st = state.stickers[i];
+        if (pointHitsSticker(pt, st)) {
+          const snapshotBefore = cloneStickersSnapshot();
+          state.selectedStickerId = st.id;
+          bringStickerToFront(st.id, false);
+          const pos = getStickerWorldPos(st, cfg);
           state.dragOp = {
-            type: 'transform',
-            sticker: sel,
-            snapshotBefore: cloneStickersSnapshot(),
+            type: 'move',
+            sticker: st,
+            snapshotBefore,
             moved: false,
-            origScale: sel.scale,
-            origRot: sel.rotation,
-            startDist: Math.max(12, Math.hypot(pt.x - pos.x, pt.y - pos.y)),
-            startAngle: Math.atan2(pt.y - pos.y, pt.x - pos.x)
+            startX: pt.x,
+            startY: pt.y,
+            origX: pos.x,
+            origY: pos.y
           };
+          renderStudioCanvas();
           return;
         }
       }
     }
 
-    // 2) Hit-test stickers from top to bottom
-    for (let i = state.stickers.length - 1; i >= 0; i--) {
-      const st = state.stickers[i];
-      if (pointHitsSticker(pt, st)) {
-        const snapshotBefore = cloneStickersSnapshot();
-        state.selectedStickerId = st.id;
-        bringStickerToFront(st.id, false);
-        const pos = getStickerWorldPos(st, cfg);
-        state.dragOp = {
-          type: 'move',
-          sticker: st,
-          snapshotBefore,
-          moved: false,
-          startX: pt.x,
-          startY: pt.y,
-          origX: pos.x,
-          origY: pos.y
-        };
-        renderStudioCanvas();
-        return;
-      }
+    // 3) Empty canvas/stage: allow 1-finger pan when zoomed in, or deselect on tap
+    if (state.studioZoomCurrent > 1.05) {
+      state.stagePanOp = {
+        startX: ev.clientX,
+        startY: ev.clientY,
+        origPanX: state.studioPanXCurrent,
+        origPanY: state.studioPanYCurrent,
+        moved: false
+      };
+    } else if (state.selectedStickerId) {
+      state.selectedStickerId = null;
+      state.dragOp = null;
+      renderStudioCanvas();
     }
-
-    // 3) Clicked empty canvas -> deselect
-    state.selectedStickerId = null;
-    state.dragOp = null;
-    renderStudioCanvas();
   }
 
   function handleCanvasPointerMove(ev) {
-    if (!state.activePointers.has(ev.pointerId)) return;
+    if (!state.stagePointers.has(ev.pointerId)) return;
     const pt = getCanvasCoords(ev);
     const cfg = getLayoutConfig();
     state.activePointers.set(ev.pointerId, pt);
+    state.stagePointers.set(ev.pointerId, { clientX: ev.clientX, clientY: ev.clientY });
+
+    // Studio stage 2-finger pinch-zoom & pan
+    if (state.stagePinchOp && state.stagePointers.size === 2) {
+      ev.preventDefault();
+      const [p0, p1] = Array.from(state.stagePointers.values());
+      const dist = Math.max(12, Math.hypot(p1.clientX - p0.clientX, p1.clientY - p0.clientY));
+      const mid = getStageMidpoint(p0, p1);
+      const op = state.stagePinchOp;
+      const deltaPx = dist - op.startDist;
+      const nextZoom = Math.max(1, Math.min(state.studioZoomMax, op.startZoom * Math.pow(2, deltaPx / op.refSpan)));
+      const ratio = nextZoom / op.startZoom;
+      const nextPanX = mid.x - (op.startMidX - op.startPanX) * ratio;
+      const nextPanY = mid.y - (op.startMidY - op.startPanY) * ratio;
+      setStudioViewport(nextZoom, nextPanX, nextPanY, false);
+      return;
+    }
+
+    // 1-finger pan when zoomed in
+    if (state.stagePanOp && state.stagePointers.size === 1) {
+      ev.preventDefault();
+      const dx = ev.clientX - state.stagePanOp.startX;
+      const dy = ev.clientY - state.stagePanOp.startY;
+      if (Math.hypot(dx, dy) > 4) state.stagePanOp.moved = true;
+      setStudioViewport(state.studioZoom, state.stagePanOp.origPanX + dx, state.stagePanOp.origPanY + dy, false);
+      return;
+    }
 
     if (state.pinchOp && state.activePointers.size >= 2) {
       ev.preventDefault();
@@ -3105,7 +3460,7 @@
       sticker.nx = Math.max(0.03, Math.min(0.97, nextX / cfg.width));
       sticker.ny = Math.max(0.03, Math.min(0.97, nextY / cfg.height));
       state.pinchOp.moved = true;
-      renderStudioCanvas();
+      scheduleStudioRender();
       return;
     }
 
@@ -3117,9 +3472,9 @@
       const last = pts[pts.length - 1];
       const nx = pt.x / cfg.width;
       const ny = pt.y / cfg.height;
-      if (!last || Math.hypot((nx - last.nx) * cfg.width, (ny - last.ny) * cfg.height) > 3.5) {
+      if (!last || Math.hypot((nx - last.nx) * cfg.width, (ny - last.ny) * cfg.height) > 2.5) {
         pts.push({ nx, ny });
-        renderStudioCanvas();
+        scheduleStudioRender();
       }
       return;
     }
@@ -3141,18 +3496,38 @@
         sticker.rotation = state.dragOp.origRot + (curAngle - state.dragOp.startAngle);
         state.dragOp.moved = true;
       }
-      renderStudioCanvas();
+      scheduleStudioRender();
     }
   }
 
   function handleCanvasPointerUp(ev) {
+    const isCancel = ev.type === 'pointercancel';
     state.activePointers.delete(ev.pointerId);
-    if (dom.stripCanvas.hasPointerCapture && dom.stripCanvas.hasPointerCapture(ev.pointerId)) {
-      try { dom.stripCanvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+    state.stagePointers.delete(ev.pointerId);
+
+    const captureEl = dom.canvasStageInner || dom.stripCanvas;
+    if (captureEl.hasPointerCapture && captureEl.hasPointerCapture(ev.pointerId)) {
+      try { captureEl.releasePointerCapture(ev.pointerId); } catch (_) {}
+    }
+
+    if (state.stagePinchOp && state.stagePointers.size < 2) {
+      state.stagePinchOp = null;
+      if (state.studioZoom < 1.05) {
+        resetStudioViewport(false);
+      }
+    }
+
+    if (state.stagePanOp && state.stagePointers.size === 0) {
+      const wasTap = !state.stagePanOp.moved;
+      state.stagePanOp = null;
+      if (wasTap && !isCancel && state.selectedStickerId) {
+        state.selectedStickerId = null;
+        renderStudioCanvas();
+      }
     }
 
     if (state.pinchOp && state.activePointers.size < 2) {
-      if (state.pinchOp.moved) {
+      if (state.pinchOp.moved && !isCancel) {
         state.stickerUndoStack.push(state.pinchOp.snapshotBefore);
         if (state.stickerUndoStack.length > 40) state.stickerUndoStack.shift();
         state.stickerRedoStack = [];
@@ -3160,19 +3535,28 @@
         markStripChanged();
       }
       state.pinchOp = null;
-    }
-
-    if (state.activeStroke && state.activePointers.size === 0) {
-      state.doodles.push(state.activeStroke);
-      state.doodleRedoStack = [];
-      state.activeStroke = null;
-      markStripChanged();
-      updateDoodleHistoryButtons();
       renderStudioCanvas();
     }
 
-    if (state.dragOp && state.activePointers.size === 0) {
-      if (state.dragOp.moved) {
+    if (state.activeStroke && state.stagePointers.size === 0) {
+      if (isCancel) {
+        state.activeStroke = null;
+        state.activeStrokeStartedAt = 0;
+        renderStudioCanvas();
+      } else {
+        state.doodles.push(state.activeStroke);
+        state.doodleRedoStack = [];
+        state.activeStroke = null;
+        state.activeStrokeStartedAt = 0;
+        invalidateDoodleCache();
+        markStripChanged();
+        updateDoodleHistoryButtons();
+        renderStudioCanvas();
+      }
+    }
+
+    if (state.dragOp && state.stagePointers.size === 0) {
+      if (state.dragOp.moved && !isCancel) {
         state.stickerUndoStack.push(state.dragOp.snapshotBefore);
         if (state.stickerUndoStack.length > 40) state.stickerUndoStack.shift();
         state.stickerRedoStack = [];
@@ -3180,6 +3564,7 @@
         markStripChanged();
       }
       state.dragOp = null;
+      renderStudioCanvas();
     }
   }
 
@@ -3286,17 +3671,39 @@
     }
   }
 
+  function setActiveStudioTab(target) {
+    const valid = target === 'filter' || target === 'stickers' || target === 'doodle' ? target : 'frame';
+    state.activeStudioTab = valid;
+    document.querySelectorAll('[data-studio-tab]').forEach((b) => {
+      const active = b.dataset.studioTab === valid;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-selected', String(active));
+    });
+    document.querySelectorAll('.studio-tab-panel').forEach((panel) => {
+      panel.classList.toggle('is-active', panel.id === `panel-${valid}`);
+    });
+    if (dom.studioWorkspace) {
+      dom.studioWorkspace.classList.toggle('is-doodle-tab', valid === 'doodle');
+    }
+    setDoodleMode(valid === 'doodle');
+  }
+
   function setDoodleMode(enabled) {
     state.doodleMode = Boolean(enabled);
-    dom.doodleActiveToggle.checked = state.doodleMode;
-    dom.stripCanvas.classList.toggle('is-drawing', state.doodleMode);
-    if (state.doodleMode) {
+    if (dom.stripCanvas) {
+      dom.stripCanvas.classList.toggle('is-drawing', state.doodleMode);
+    }
+    if (dom.canvasHint) {
+      if (state.doodleMode) {
+        state.selectedStickerId = null;
+        dom.canvasHint.textContent = state.doodleTool === 'eraser'
+          ? 'eraser active — 1 finger erases doodles · 2 fingers zoom & pan'
+          : 'marker active — 1 finger draws · 2 fingers zoom & pan';
+      } else {
+        dom.canvasHint.textContent = 'tap stickers to edit · pinch stage to zoom & pan';
+      }
+    } else if (state.doodleMode) {
       state.selectedStickerId = null;
-      dom.canvasHint.textContent = state.doodleTool === 'eraser'
-        ? 'eraser active — drag over doodles to erase (photos stay untouched)'
-        : 'marker active — sketch directly on the strip with mouse or finger';
-    } else {
-      dom.canvasHint.textContent = 'tap stickers to move, scale, rotate, or delete · all edits stay local';
     }
     renderStudioCanvas();
   }
@@ -3328,10 +3735,24 @@
   /* ==================== PRINT-OUT REVEAL & VIEW SWITCHING ==================== */
   function switchView(nextView) {
     state.view = nextView;
+    state.activePointers.clear();
+    state.stagePointers.clear();
+    state.activeStroke = null;
+    state.activeStrokeStartedAt = 0;
+    state.dragOp = null;
+    state.pinchOp = null;
+    state.stagePinchOp = null;
+    state.stagePanOp = null;
+
     dom.boothView.classList.toggle('is-hidden', nextView !== 'booth');
     dom.studioView.classList.toggle('is-hidden', nextView !== 'studio');
 
     if (nextView === 'studio') {
+      resetStudioViewport(true);
+      setDoodleMode(state.activeStudioTab === 'doodle');
+      if (dom.studioWorkspace) {
+        dom.studioWorkspace.classList.toggle('is-doodle-tab', state.activeStudioTab === 'doodle');
+      }
       syncStudioControlsUI();
       renderStudioRetakeRow();
       invalidateCanvasCache();
@@ -4488,6 +4909,8 @@
       if (typeof saved.showHallmark === 'boolean') state.showHallmark = saved.showHallmark;
       if (Array.isArray(saved.stickers)) state.stickers = saved.stickers;
       if (Array.isArray(saved.doodles)) state.doodles = saved.doodles;
+      invalidateDoodleCache();
+      updateDoodleHistoryButtons();
 
       setLayout(state.layout, false);
       setSplitStyle(state.splitStyle, false);
@@ -4691,6 +5114,10 @@
 
   function setMode(nextMode) {
     if (state.mode === nextMode) return;
+    if (state.isCapturing) abortCapture(true);
+    clearRetakeMode();
+    clearSwapMode();
+    closeSlotActionBar();
     state.mode = nextMode;
 
     dom.modeSoloBtn.classList.toggle('is-active', nextMode === 'solo');
@@ -5269,6 +5696,7 @@
         if (state.isCapturing) abortCapture(false);
         state.slots = [null, null, null, null];
         state.p2p.pendingRemoteFrames.clear();
+        clearStripDecorations({ resetTab: true, resetView: true });
         clearRetakeMode();
         clearSwapMode();
         closeSlotActionBar();
@@ -5435,6 +5863,7 @@
             points: (d.pts || []).map(([nx, ny]) => ({ nx, ny }))
           }));
           state.doodleRedoStack = [];
+          invalidateDoodleCache();
           updateDoodleHistoryButtons();
         }
 
@@ -5893,6 +6322,7 @@
 
   function setLayout(nextLayout, broadcast = true) {
     if (!LAYOUTS[nextLayout]) return;
+    const changed = state.layout !== nextLayout;
     state.layout = nextLayout;
 
     dom.layoutSelector.querySelectorAll('[data-layout]').forEach((b) => {
@@ -5907,6 +6337,13 @@
 
     if (broadcast && state.p2p.connected) {
       broadcastBoothSettings();
+    }
+
+    if (changed && state.view === 'studio') {
+      resetStudioViewport(true);
+      if (state.doodles.length > 0) {
+        showToast('layout changed — clear doodles if alignment shifted');
+      }
     }
 
     markStripChanged();
@@ -6421,8 +6858,10 @@
 
     // Retake / Swap cancel, slot action bar & clear roll
     dom.cancelRetakeBtn.addEventListener('click', () => {
+      const backToStudio = state.retakeReturnToStudio;
       clearRetakeMode();
       clearSwapMode();
+      if (backToStudio) switchView('studio');
     });
     if (dom.slotBarRetakeBtn) {
       dom.slotBarRetakeBtn.addEventListener('click', () => {
@@ -6460,11 +6899,11 @@
     }
 
     dom.clearRollBtn.addEventListener('click', async () => {
-      const hasShots = state.slots.some(Boolean);
-      if (hasShots) {
+      const hasWork = state.slots.some(Boolean) || state.stickers.length > 0 || state.doodles.length > 0;
+      if (hasWork) {
         const ok = await showConfirmModal({
           title: 'clear film roll',
-          message: 'remove all captured photos from the current roll?',
+          message: 'remove all captured photos, stickers, and doodles from the current roll?',
           confirmLabel: 'clear roll',
           danger: true
         });
@@ -6473,6 +6912,7 @@
       if (state.isCapturing) abortCapture(true);
       state.slots = [null, null, null, null];
       state.p2p.pendingRemoteFrames.clear();
+      clearStripDecorations({ resetTab: true, resetView: true });
       state.hasExportedCurrentRoll = true;
       closeSlotActionBar();
       clearRetakeMode();
@@ -6606,7 +7046,7 @@
     });
     dom.newSessionBtn.addEventListener('click', async () => {
       closeAllPopovers();
-      if (state.slots.some(Boolean)) {
+      if (state.slots.some(Boolean) || state.stickers.length > 0 || state.doodles.length > 0) {
         const ok = await showConfirmModal({
           title: 'start new roll',
           message: 'discard the current strip, stickers, and doodles?',
@@ -6617,16 +7057,8 @@
       }
       state.slots = [null, null, null, null];
       state.p2p.pendingRemoteFrames.clear();
-      state.stickers = [];
-      state.stickerUndoStack = [];
-      state.stickerRedoStack = [];
-      state.doodles = [];
-      state.doodleRedoStack = [];
-      state.selectedStickerId = null;
+      clearStripDecorations({ resetTab: true, resetView: true });
       state.hasExportedCurrentRoll = true;
-      setDoodleMode(false);
-      updateStickerHistoryButtons();
-      updateDoodleHistoryButtons();
       markStripChanged();
       invalidateCanvasCache();
       if (state.mode === 'together' && state.p2p.connected) {
@@ -6768,16 +7200,7 @@
     // Studio Tabs
     document.querySelectorAll('[data-studio-tab]').forEach((tabBtn) => {
       tabBtn.addEventListener('click', () => {
-        const target = tabBtn.dataset.studioTab;
-        document.querySelectorAll('[data-studio-tab]').forEach((b) => {
-          const active = b.dataset.studioTab === target;
-          b.classList.toggle('is-active', active);
-          b.setAttribute('aria-selected', String(active));
-        });
-        document.querySelectorAll('.studio-tab-panel').forEach((panel) => {
-          panel.classList.toggle('is-active', panel.id === `panel-${target}`);
-        });
-        setDoodleMode(target === 'doodle');
+        setActiveStudioTab(tabBtn.dataset.studioTab);
       });
     });
 
@@ -6967,7 +7390,6 @@
     });
 
     // Studio Doodle Controls (Pen / Eraser / Undo / Redo / Clear)
-    dom.doodleActiveToggle.addEventListener('change', (e) => setDoodleMode(e.target.checked));
     if (dom.doodleToolSelector) {
       dom.doodleToolSelector.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-doodle-tool]');
@@ -6984,6 +7406,7 @@
     dom.doodleUndoBtn.addEventListener('click', () => {
       if (!state.doodles.length) return;
       state.doodleRedoStack.push(state.doodles.pop());
+      invalidateDoodleCache();
       markStripChanged();
       updateDoodleHistoryButtons();
       renderStudioCanvas();
@@ -6992,6 +7415,7 @@
       dom.doodleRedoBtn.addEventListener('click', () => {
         if (!state.doodleRedoStack.length) return;
         state.doodles.push(state.doodleRedoStack.pop());
+        invalidateDoodleCache();
         markStripChanged();
         updateDoodleHistoryButtons();
         renderStudioCanvas();
@@ -7008,16 +7432,40 @@
       if (!ok) return;
       state.doodles = [];
       state.doodleRedoStack = [];
+      state.activeStroke = null;
+      invalidateDoodleCache();
       markStripChanged();
       updateDoodleHistoryButtons();
       renderStudioCanvas();
     });
 
-    // Interactive Canvas Pointer Events
-    dom.stripCanvas.addEventListener('pointerdown', handleCanvasPointerDown);
-    dom.stripCanvas.addEventListener('pointermove', handleCanvasPointerMove);
-    dom.stripCanvas.addEventListener('pointerup', handleCanvasPointerUp);
-    dom.stripCanvas.addEventListener('pointercancel', handleCanvasPointerUp);
+    // Studio Zoom Pill & Unified Stage Pointer / Gesture Events
+    if (dom.studioZoomBtn) {
+      dom.studioZoomBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleStudioZoom();
+      });
+    }
+    const stageTarget = dom.canvasStageInner || dom.stripCanvas;
+    stageTarget.addEventListener('pointerdown', handleCanvasPointerDown);
+    stageTarget.addEventListener('pointermove', handleCanvasPointerMove);
+    stageTarget.addEventListener('pointerup', handleCanvasPointerUp);
+    stageTarget.addEventListener('pointercancel', handleCanvasPointerUp);
+    stageTarget.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+    stageTarget.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
+    stageTarget.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey || state.view !== 'studio') return;
+      e.preventDefault();
+      const stageRect = stageTarget.getBoundingClientRect();
+      const mx = e.clientX - (stageRect.left + stageRect.width / 2);
+      const my = e.clientY - (stageRect.top + stageRect.height / 2);
+      const factor = Math.exp(-e.deltaY * 0.008);
+      const nextZoom = Math.max(1, Math.min(state.studioZoomMax, state.studioZoom * factor));
+      const ratio = nextZoom / state.studioZoomCurrent;
+      const nextPanX = mx - (mx - state.studioPanXCurrent) * ratio;
+      const nextPanY = my - (my - state.studioPanYCurrent) * ratio;
+      setStudioViewport(nextZoom, nextPanX, nextPanY, false);
+    }, { passive: false });
 
     // Keyboard shortcuts (properly guarded against modals, drawers & focused controls)
     window.addEventListener('keydown', (e) => {
@@ -7215,11 +7663,14 @@
       showToast('downloaded strip');
     });
 
-    // Resize updates crop guides and scaled Studio gizmo handles
+    // Resize updates crop guides, Studio viewport pan bounds, and scaled gizmo handles
     window.addEventListener('resize', () => {
       updateCropGuides();
-      if (state.view === 'studio' && state.selectedStickerId) {
-        renderStudioCanvas();
+      if (state.view === 'studio') {
+        if (state.studioZoom > 1.01) {
+          setStudioViewport(state.studioZoom, state.studioPanX, state.studioPanY, true);
+        }
+        if (state.selectedStickerId) renderStudioCanvas();
       }
     });
 

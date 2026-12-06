@@ -367,11 +367,12 @@
         </div>
       </header>
 
-      <div class="studio-workspace">
+      <div class="studio-workspace" id="studioWorkspace">
         <!-- Strip Canvas Stage -->
         <div class="studio-canvas-stage">
-          <div class="canvas-stage-inner">
+          <div class="canvas-stage-inner" id="canvasStageInner">
             <canvas id="stripCanvas" aria-label="Interactive photo strip editor"></canvas>
+            <button type="button" class="studio-zoom-pill" id="studioZoomBtn" title="Zoom into strip for easier doodling and stickers" aria-label="Toggle studio strip zoom">zoom 2×</button>
           </div>
           <div class="studio-stage-tools">
             <button type="button" class="stage-quiet-btn" id="compareOrigBtn" title="Press and hold to view original ungraded photos">hold: original</button>
@@ -564,12 +565,8 @@
                 <button type="button" class="seg-btn is-active" data-doodle-tool="pen">marker</button>
                 <button type="button" class="seg-btn" data-doodle-tool="eraser">eraser</button>
               </div>
-              <label class="minimal-toggle doodle-active-pill">
-                <input type="checkbox" id="doodleActiveToggle" />
-                <span class="toggle-track"></span>
-                <span>draw</span>
-              </label>
             </div>
+            <p class="doodle-gesture-tip">1 finger draws · 2 fingers zoom &amp; pan strip</p>
 
             <div class="tool-group">
               <span class="tool-label">ink</span>
