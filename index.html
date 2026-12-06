@@ -70,7 +70,7 @@
             <span id="soundIconOff" class="is-hidden"><span class="hide-xs">mute</span><span class="show-xs" aria-hidden="true">♪×</span></span>
           </button>
           <button type="button" class="util-link" id="galleryOpenBtn" aria-label="Open local gallery">
-            <span class="hide-xs">gallery </span><span class="show-xs">saved </span>(<span id="galleryCount">0</span>)
+            <span class="hide-xs">gallery </span><span class="show-xs">pics </span>(<span id="galleryCount">0</span>)
           </button>
         </div>
       </header>
@@ -195,6 +195,9 @@
           </div>
         </aside>
       </section>
+
+      <!-- MOBILE SHEET BACKDROP (inside booth-screen stacking context, below dock & sheets) -->
+      <div class="popover-backdrop is-hidden" id="popoverBackdrop"></div>
 
       <!-- MINIMAL SINGLE-ROW BOTTOM CONTROL DOCK -->
       <footer class="control-dock" aria-label="Camera controls">
@@ -595,9 +598,6 @@
       </div>
     </section>
   </div>
-
-  <!-- ==================== MOBILE SHEET BACKDROP ==================== -->
-  <div class="popover-backdrop is-hidden" id="popoverBackdrop"></div>
 
   <!-- ==================== PRINT-OUT DISPENSER REVEAL ==================== -->
   <div class="print-reveal-overlay is-hidden" id="printRevealOverlay" role="dialog" aria-label="Printing photo strip">
