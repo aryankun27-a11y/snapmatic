@@ -797,16 +797,13 @@
     micEnabled: false,
     micStream: null,
 
-    // Camera Zoom (Hybrid Hardware + Digital, 1x–3x)
+    // Camera Zoom (Smooth GPU-Composited Pinch Zoom, 1x–3x)
     cameraZoom: 1,
+    cameraZoomCurrent: 1,
     cameraZoomMax: 3,
-    hwZoomSupported: false,
-    hwZoomMin: 1,
-    hwZoomMax: 1,
-    hwZoomStep: 0.1,
-    appliedHwZoom: 1,
-    hwZoomApplying: false,
-    hwZoomPending: null,
+    cameraZoomRaf: 0,
+    cameraZoomLastTs: 0,
+    cameraZoomLastLabel: '',
     vfPinch: null,
 
     // Capture State
@@ -1186,162 +1183,100 @@
   }
 
   /* ==================== CAMERA, CROP GUIDES & UPLOAD ENGINE ==================== */
-  function getDigitalZoomFactor() {
-    if (!state.cameraReady || state.cameraZoom <= 1.005) return 1;
-    const hw = state.appliedHwZoom > 1 ? state.appliedHwZoom : 1;
-    return Math.max(1, state.cameraZoom / hw);
+  function getActiveCameraZoom() {
+    if (!state.cameraReady) return 1;
+    const z = state.cameraZoomCurrent;
+    return Number.isFinite(z) && z > 1.005 ? z : 1;
   }
 
-  function applyDigitalZoomCss() {
+  function applyCameraZoomTransform() {
     if (!dom.localVideo) return;
-    const digital = getDigitalZoomFactor();
-    dom.localVideo.style.setProperty('--cam-zoom', digital <= 1.002 ? '1' : digital.toFixed(4));
+    const z = state.cameraReady ? Math.max(1, state.cameraZoomCurrent) : 1;
+    const sx = (state.mirror ? -1 : 1) * z;
+    dom.localVideo.style.transform = `translate3d(0, 0, 0) scale3d(${sx.toFixed(5)}, ${z.toFixed(5)}, 1)`;
   }
 
   function updateZoomUI() {
     if (!dom.zoomResetBtn) return;
-    const show = state.cameraReady && state.cameraZoom >= 1.05;
+    const z = state.cameraZoomCurrent;
+    const show = state.cameraReady && (z >= 1.05 || state.cameraZoom >= 1.05);
     dom.zoomResetBtn.classList.toggle('is-hidden', !show);
     if (show) {
-      dom.zoomResetBtn.textContent = `${Math.max(1.1, state.cameraZoom).toFixed(1)}×`;
+      const label = `${Math.max(1.1, z).toFixed(1)}×`;
+      if (label !== state.cameraZoomLastLabel) {
+        state.cameraZoomLastLabel = label;
+        dom.zoomResetBtn.textContent = label;
+      }
+    } else if (state.cameraZoomLastLabel) {
+      state.cameraZoomLastLabel = '';
+    }
+  }
+
+  function stopCameraZoomAnim() {
+    if (state.cameraZoomRaf) {
+      cancelAnimationFrame(state.cameraZoomRaf);
+      state.cameraZoomRaf = 0;
+    }
+    state.cameraZoomLastTs = 0;
+  }
+
+  function stepCameraZoomAnim(ts) {
+    state.cameraZoomRaf = 0;
+    const dt = state.cameraZoomLastTs
+      ? Math.min(0.05, Math.max(0.001, (ts - state.cameraZoomLastTs) / 1000))
+      : 1 / 60;
+    state.cameraZoomLastTs = ts;
+
+    const diff = state.cameraZoom - state.cameraZoomCurrent;
+    if (Math.abs(diff) < 0.0012) {
+      state.cameraZoomCurrent = state.cameraZoom;
+      state.cameraZoomLastTs = 0;
+      applyCameraZoomTransform();
+      updateZoomUI();
+      return;
+    }
+
+    // Tight tracking while pinching; smooth camera-app glide on pill tap reset or release snap
+    const speed = state.vfPinch ? 38 : 16;
+    const alpha = 1 - Math.exp(-dt * speed);
+    state.cameraZoomCurrent += diff * alpha;
+    applyCameraZoomTransform();
+    updateZoomUI();
+
+    state.cameraZoomRaf = requestAnimationFrame(stepCameraZoomAnim);
+  }
+
+  function setCameraZoom(nextZoom, immediate = false) {
+    if (!state.cameraReady && !immediate) return;
+    let clamped = Number(nextZoom);
+    if (!Number.isFinite(clamped)) clamped = 1;
+    clamped = Math.min(state.cameraZoomMax, Math.max(1, clamped));
+    if (clamped < 1.005) clamped = 1;
+
+    state.cameraZoom = clamped;
+
+    if (immediate) {
+      stopCameraZoomAnim();
+      state.cameraZoomCurrent = clamped;
+      applyCameraZoomTransform();
+      updateZoomUI();
+      return;
+    }
+
+    if (!state.cameraZoomRaf) {
+      state.cameraZoomLastTs = 0;
+      state.cameraZoomRaf = requestAnimationFrame(stepCameraZoomAnim);
     }
   }
 
   function resetCameraZoomState() {
+    stopCameraZoomAnim();
     state.cameraZoom = 1;
-    state.hwZoomSupported = false;
-    state.hwZoomMin = 1;
-    state.hwZoomMax = 1;
-    state.hwZoomStep = 0.1;
-    state.appliedHwZoom = 1;
-    state.hwZoomApplying = false;
-    state.hwZoomPending = null;
+    state.cameraZoomCurrent = 1;
+    state.cameraZoomLastLabel = '';
     state.vfPinch = null;
-    applyDigitalZoomCss();
+    applyCameraZoomTransform();
     updateZoomUI();
-  }
-
-  function detectCameraZoomCapabilities(vTrack) {
-    resetCameraZoomState();
-    if (!vTrack || typeof vTrack.getCapabilities !== 'function' || typeof vTrack.applyConstraints !== 'function') {
-      return;
-    }
-    try {
-      const caps = vTrack.getCapabilities();
-      if (!caps || !caps.zoom || typeof caps.zoom !== 'object') return;
-      const rawMin = Number(caps.zoom.min);
-      const rawMax = Number(caps.zoom.max);
-      const rawStep = Number(caps.zoom.step);
-      if (!Number.isFinite(rawMin) || !Number.isFinite(rawMax)) return;
-      if (rawMax <= 1.05 || rawMin > 1.05) return;
-
-      state.hwZoomSupported = true;
-      state.hwZoomMin = Math.max(1, rawMin);
-      state.hwZoomMax = Math.min(state.cameraZoomMax, rawMax);
-      state.hwZoomStep = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 0.1;
-
-      const settings = typeof vTrack.getSettings === 'function' ? vTrack.getSettings() : {};
-      const curHw = Number(settings.zoom);
-      if (Number.isFinite(curHw) && curHw > 1.02) {
-        state.appliedHwZoom = curHw;
-        scheduleHardwareZoom(state.hwZoomMin);
-      } else {
-        state.appliedHwZoom = 1;
-      }
-    } catch (_) {
-      state.hwZoomSupported = false;
-    }
-  }
-
-  function computeTargetHwZoom(desiredZoom) {
-    if (!state.hwZoomSupported) return 1;
-    const clamped = Math.min(state.hwZoomMax, Math.max(state.hwZoomMin, desiredZoom));
-    let target = clamped;
-    const span = state.hwZoomMax - state.hwZoomMin;
-    if (state.hwZoomStep > 0 && state.hwZoomStep < span) {
-      const steps = Math.floor((clamped - state.hwZoomMin) / state.hwZoomStep + 1e-6);
-      target = Number((state.hwZoomMin + steps * state.hwZoomStep).toFixed(4));
-    }
-    return Math.min(state.hwZoomMax, Math.max(state.hwZoomMin, target));
-  }
-
-  function scheduleHardwareZoom(targetHw) {
-    if (!state.hwZoomSupported || !state.localStream) return;
-    const vTrack = state.localStream.getVideoTracks()[0];
-    if (!vTrack || vTrack.readyState !== 'live') return;
-
-    if (state.hwZoomApplying) {
-      state.hwZoomPending = targetHw;
-      return;
-    }
-
-    const tol = Math.min(0.015, state.hwZoomStep * 0.4);
-    if (Math.abs(targetHw - state.appliedHwZoom) < tol) return;
-
-    state.hwZoomApplying = true;
-    state.hwZoomPending = null;
-
-    vTrack.applyConstraints({ advanced: [{ zoom: targetHw }] }).then(() => {
-      const activeTrack = state.localStream && state.localStream.getVideoTracks()[0];
-      if (activeTrack !== vTrack || !state.hwZoomSupported) {
-        state.hwZoomApplying = false;
-        state.hwZoomPending = null;
-        return;
-      }
-
-      let actual = targetHw;
-      try {
-        const s = typeof vTrack.getSettings === 'function' ? vTrack.getSettings() : null;
-        if (s && typeof s.zoom === 'number' && Number.isFinite(s.zoom) && s.zoom >= 1) {
-          actual = s.zoom;
-        }
-      } catch (_) {}
-
-      // Some mobile lenses advertise zoom capability but silently ignore applyConstraints
-      if (Math.abs(targetHw - 1) > 0.25 && Math.abs(actual - 1) < 0.03) {
-        state.hwZoomSupported = false;
-        state.appliedHwZoom = 1;
-        state.hwZoomApplying = false;
-        state.hwZoomPending = null;
-        applyDigitalZoomCss();
-        return;
-      }
-
-      state.appliedHwZoom = actual;
-      // Wait 1 compositor frame so the newly zoomed hardware video buffer is ready before removing CSS zoom
-      requestAnimationFrame(() => applyDigitalZoomCss());
-
-      const pending = state.hwZoomPending;
-      state.hwZoomApplying = false;
-      state.hwZoomPending = null;
-      if (pending !== null && state.hwZoomSupported && Math.abs(pending - state.appliedHwZoom) >= tol) {
-        scheduleHardwareZoom(pending);
-      }
-    }).catch(() => {
-      // Fall back cleanly to smooth digital zoom if the camera rejects hardware zoom constraints
-      state.hwZoomSupported = false;
-      state.appliedHwZoom = 1;
-      state.hwZoomApplying = false;
-      state.hwZoomPending = null;
-      applyDigitalZoomCss();
-    });
-  }
-
-  function setCameraZoom(nextZoom) {
-    if (!state.cameraReady) return;
-    let clamped = Number(nextZoom);
-    if (!Number.isFinite(clamped)) clamped = 1;
-    clamped = Math.min(state.cameraZoomMax, Math.max(1, clamped));
-    if (clamped < 1.01) clamped = 1;
-
-    state.cameraZoom = clamped;
-    applyDigitalZoomCss();
-    updateZoomUI();
-
-    if (state.hwZoomSupported) {
-      const hwTarget = computeTargetHwZoom(clamped);
-      scheduleHardwareZoom(hwTarget);
-    }
   }
 
   function stopCameraTracks(stream = state.localStream) {
@@ -1453,8 +1388,8 @@
       if (settings.deviceId) state.selectedDeviceId = settings.deviceId;
       const actualFacing = settings.facingMode || facing;
       state.mirror = actualFacing !== 'environment';
+      resetCameraZoomState();
       updateMirrorUI();
-      detectCameraZoomCapabilities(vTrack);
 
       dom.localVideo.srcObject = newStream;
       await dom.localVideo.play().catch(() => {});
@@ -1891,7 +1826,7 @@
     triggerFlash();
     SoundFX.playShutter();
 
-    const localCanvas = captureVideoFrameToCanvas(dom.localVideo, state.mirror, getDigitalZoomFactor()) || makeFallbackCanvas('YOU');
+    const localCanvas = captureVideoFrameToCanvas(dom.localVideo, state.mirror, getActiveCameraZoom()) || makeFallbackCanvas('YOU');
     let remoteCanvas = null;
     let remoteIsHD = false;
 
@@ -6065,6 +6000,7 @@
   function updateMirrorUI() {
     dom.localVideo.classList.toggle('is-mirrored', state.mirror);
     dom.mirrorToggleBtn.classList.toggle('is-active', state.mirror);
+    applyCameraZoomTransform();
   }
 
   function updateFlashUI() {
@@ -6361,41 +6297,63 @@
       updateMirrorUI();
     });
 
-    // Live Camera Pinch-to-Zoom (Hybrid Hardware + Digital up to 3x) & Tap Pill Reset
+    // Live Camera Pinch-to-Zoom (Smooth GPU 1x–3x) & Tap Pill Reset
     if (dom.zoomResetBtn) {
       dom.zoomResetBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         setCameraZoom(1);
       });
     }
-    if (dom.localPane) {
+    if (dom.viewfinderWrap) {
       const getTouchDist = (touches) => {
         const dx = touches[1].clientX - touches[0].clientX;
         const dy = touches[1].clientY - touches[0].clientY;
         return Math.hypot(dx, dy);
       };
 
-      dom.localPane.addEventListener('touchstart', (e) => {
-        if (!state.cameraReady) return;
-        if (e.target && e.target.closest('button, a, input, select')) return;
-        if (e.touches.length === 2) {
-          e.preventDefault();
-          state.vfPinch = {
-            startDist: Math.max(10, getTouchDist(e.touches)),
-            startZoom: state.cameraZoom
-          };
+      const isBlockedPinchEvent = (e) => {
+        if (!state.cameraReady) return true;
+        if (e.target && e.target.closest('.camera-fallback, .waiting-overlay')) return true;
+        if (state.mode === 'together' && dom.remotePane && e.touches && e.touches.length >= 2) {
+          const t0Remote = dom.remotePane.contains(e.touches[0].target);
+          const t1Remote = dom.remotePane.contains(e.touches[1].target);
+          if (t0Remote && t1Remote) return true;
         }
-      }, { passive: false });
+        return false;
+      };
 
-      dom.localPane.addEventListener('touchmove', (e) => {
-        if (!state.cameraReady || e.touches.length !== 2) return;
-        e.preventDefault();
-        const dist = Math.max(10, getTouchDist(e.touches));
-        if (!state.vfPinch) {
-          state.vfPinch = { startDist: dist, startZoom: state.cameraZoom };
+      const startPinchAnchor = (touches) => {
+        const rect = (dom.localPane || dom.viewfinderWrap).getBoundingClientRect();
+        const refSpan = Math.max(150, Math.min(rect.width || 300, rect.height || 300) * 0.56);
+        state.vfPinch = {
+          startDist: getTouchDist(touches),
+          startZoom: state.cameraZoomCurrent,
+          refSpan
+        };
+      };
+
+      dom.viewfinderWrap.addEventListener('touchstart', (e) => {
+        if (e.touches.length > 2) {
+          state.vfPinch = null;
           return;
         }
-        setCameraZoom(state.vfPinch.startZoom * (dist / state.vfPinch.startDist));
+        if (e.touches.length !== 2) return;
+        if (isBlockedPinchEvent(e)) return;
+        e.preventDefault();
+        startPinchAnchor(e.touches);
+      }, { passive: false });
+
+      dom.viewfinderWrap.addEventListener('touchmove', (e) => {
+        if (e.touches.length !== 2) return;
+        if (isBlockedPinchEvent(e)) return;
+        e.preventDefault();
+        if (!state.vfPinch) {
+          startPinchAnchor(e.touches);
+          return;
+        }
+        const deltaPx = getTouchDist(e.touches) - state.vfPinch.startDist;
+        const nextTarget = state.vfPinch.startZoom * Math.pow(2, deltaPx / state.vfPinch.refSpan);
+        setCameraZoom(nextTarget);
       }, { passive: false });
 
       const endPinch = (e) => {
@@ -6407,19 +6365,19 @@
           }
         }
       };
-      dom.localPane.addEventListener('touchend', endPinch, { passive: true });
-      dom.localPane.addEventListener('touchcancel', endPinch, { passive: true });
+      dom.viewfinderWrap.addEventListener('touchend', endPinch, { passive: true });
+      dom.viewfinderWrap.addEventListener('touchcancel', endPinch, { passive: true });
 
       // Prevent Safari proprietary gesture zoom on the viewfinder
-      dom.localPane.addEventListener('gesturestart', (e) => {
+      dom.viewfinderWrap.addEventListener('gesturestart', (e) => {
         if (state.cameraReady) e.preventDefault();
       }, { passive: false });
-      dom.localPane.addEventListener('gesturechange', (e) => {
+      dom.viewfinderWrap.addEventListener('gesturechange', (e) => {
         if (state.cameraReady) e.preventDefault();
       }, { passive: false });
 
       // Trackpad pinch-zoom consistency on laptops
-      dom.localPane.addEventListener('wheel', (e) => {
+      dom.viewfinderWrap.addEventListener('wheel', (e) => {
         if (!e.ctrlKey || !state.cameraReady) return;
         e.preventDefault();
         const factor = Math.exp(-e.deltaY * 0.008);
