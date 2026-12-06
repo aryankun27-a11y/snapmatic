@@ -917,14 +917,14 @@
     'countdownOverlay', 'countdownNumber', 'countdownSub', 'flashOverlay',
     'poseCuePill', 'poseCueText', 'poseCueRerollBtn',
     'retakeBanner', 'retakeBannerText', 'cancelRetakeBtn',
-    'micToggleBtn', 'remoteVoiceAudio', 'cameraSelect', 'flashToggleBtn', 'flipCamBtn', 'mirrorToggleBtn',
+    'micToggleBtn', 'remoteVoiceAudio', 'cameraSelectWrap', 'cameraSelect', 'flipCamBtn', 'mirrorToggleBtn',
     'filmSlotsContainer', 'clearRollBtn', 'developStripBtn', 'developBtnText',
     'shutterBtn', 'shutterLabel', 'uploadPhotosBtn', 'photoFileInput', 'slotFileInput',
     'togetherControls', 'splitStyleGroup', 'boothSwapSidesBtn', 'openTogetherModalBtn', 'togetherModalBtnLabel',
     'layoutSelector', 'cropGuideToggle', 'cropGuideState',
-    'timerSelector', 'posePromptToggle', 'posePromptState', 'rerollPosesBtn', 'burstPaceBtn', 'burstPaceValue',
+    'timerSelector', 'flashToggle', 'flashState', 'posePromptToggle', 'posePromptState', 'rerollPosesBtn', 'burstPaceBtn', 'burstPaceValue',
     'boothFilterList', 'boothExposureSlider', 'boothExposureValue', 'boothExposureResetBtn',
-    'studioView', 'backToBoothBtn', 'newSessionBtn', 'resetStudioBtn', 'syncStyleBtn', 'resyncFramesBtn',
+    'studioView', 'backToBoothBtn', 'studioMoreBtn', 'studioMorePopover', 'studioMore2pDivider', 'newSessionBtn', 'resetStudioBtn', 'syncStyleBtn', 'resyncFramesBtn',
     'exportPopoverBtn', 'exportPopover', 'downloadPngBtn', 'exportFlipbookBtn', 'exportPrintSheetBtn',
     'shareStripBtn', 'shareStripLabel', 'saveGalleryBtn',
     'stripCanvas', 'compareOrigBtn', 'studioRetakeRow', 'canvasHint',
@@ -941,7 +941,7 @@
     'doodleActiveToggle', 'doodleToolSelector', 'doodleColorSwatches',
     'brushSizeSlider', 'brushSizeValue', 'brushSizePreview',
     'doodleUndoBtn', 'doodleRedoBtn', 'doodleClearBtn',
-    'printRevealOverlay', 'printRevealImg',
+    'popoverBackdrop', 'printRevealOverlay', 'printRevealImg',
     'togetherModal', 'closeTogetherModalBtn', 'peerConnectedView', 'connectedRoomLabel',
     'connectedMethodLabel', 'modalResyncFramesBtn', 'disconnectPeerBtn',
     'reconnectBanner', 'reconnectBannerText', 'reconnectPeerBtn',
@@ -1190,26 +1190,26 @@
       const vids = all.filter((d) => d.kind === 'videoinput');
       state.videoDevices = vids;
 
-      if (dom.cameraSelect) {
-        if (vids.length > 1) {
+      const isTouch = window.matchMedia && window.matchMedia('(hover: none)').matches;
+      if (dom.cameraSelect && dom.cameraSelectWrap) {
+        if (vids.length > 1 && !isTouch) {
           dom.cameraSelect.innerHTML = '';
           vids.forEach((dev, i) => {
             const opt = document.createElement('option');
             opt.value = dev.deviceId;
-            opt.textContent = (dev.label || `camera ${i + 1}`).toLowerCase().slice(0, 26);
+            opt.textContent = (dev.label || `camera ${i + 1}`).toLowerCase().slice(0, 24);
             dom.cameraSelect.appendChild(opt);
           });
           if (state.selectedDeviceId && vids.some((d) => d.deviceId === state.selectedDeviceId)) {
             dom.cameraSelect.value = state.selectedDeviceId;
           }
-          dom.cameraSelect.classList.remove('is-hidden');
+          dom.cameraSelectWrap.classList.remove('is-hidden');
         } else {
-          dom.cameraSelect.classList.add('is-hidden');
+          dom.cameraSelectWrap.classList.add('is-hidden');
         }
       }
 
       // Hide flip on single-camera desktop systems so clicking it doesn't break mirror
-      const isTouch = window.matchMedia && window.matchMedia('(hover: none)').matches;
       if (dom.flipCamBtn) {
         dom.flipCamBtn.classList.toggle('is-hidden', vids.length <= 1 && !isTouch);
       }
@@ -1998,7 +1998,7 @@
       return;
     }
     state.selectedSlotBarIndex = slotIndex;
-    if (dom.slotBarLabel) dom.slotBarLabel.textContent = `frame #${slotIndex + 1}`;
+    if (dom.slotBarLabel) dom.slotBarLabel.textContent = `#${slotIndex + 1}`;
     if (dom.mobileSlotActionBar) dom.mobileSlotActionBar.classList.remove('is-hidden');
     renderFilmTray();
   }
@@ -2108,29 +2108,7 @@
           dom.slotFileInput.click();
         });
 
-        const swapBtn = document.createElement('button');
-        swapBtn.type = 'button';
-        swapBtn.className = 'slot-act-btn';
-        swapBtn.textContent = 'swap';
-        swapBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (state.isCapturing) return;
-          closeSlotActionBar();
-          enterSwapMode(i);
-        });
-
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'slot-act-btn is-danger';
-        delBtn.textContent = '×';
-        delBtn.title = `Delete frame #${i + 1}`;
-        delBtn.setAttribute('aria-label', `Delete frame ${i + 1}`);
-        delBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          deleteSlot(i, true);
-        });
-
-        actions.append(retakeBtn, upBtn, swapBtn, delBtn);
+        actions.append(retakeBtn, upBtn);
         cell.appendChild(actions);
       } else {
         const ph = document.createElement('span');
@@ -4690,6 +4668,7 @@
     dom.waitingFriendOverlay.classList.toggle('is-hidden', linked);
     dom.syncStyleBtn.classList.toggle('is-hidden', !linked);
     if (dom.resyncFramesBtn) dom.resyncFramesBtn.classList.toggle('is-hidden', !linked);
+    if (dom.studioMore2pDivider) dom.studioMore2pDivider.classList.toggle('is-hidden', !linked);
     dom.micToggleBtn.classList.toggle('is-hidden', !linked);
     dom.peerConnectedView.classList.toggle('is-hidden', !linked);
     dom.peerSetupView.classList.toggle('is-hidden', linked);
@@ -4715,7 +4694,7 @@
 
   function updateMicButtonUI() {
     if (!dom.micToggleBtn) return;
-    dom.micToggleBtn.textContent = state.micEnabled ? 'mic live' : 'mic off';
+    dom.micToggleBtn.textContent = state.micEnabled ? 'mic on' : 'mic';
     dom.micToggleBtn.classList.toggle('is-mic-live', state.micEnabled);
   }
 
@@ -5775,6 +5754,7 @@
   function closeAllPopovers() {
     document.querySelectorAll('.dock-popover').forEach((p) => p.classList.add('is-hidden'));
     document.querySelectorAll('[data-popover-trigger]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+    if (dom.popoverBackdrop) dom.popoverBackdrop.classList.add('is-hidden');
   }
 
   function togglePopover(popoverId, triggerBtn) {
@@ -5785,6 +5765,9 @@
     if (!wasOpen) {
       target.classList.remove('is-hidden');
       if (triggerBtn) triggerBtn.setAttribute('aria-expanded', 'true');
+      if (dom.popoverBackdrop && target.closest('.control-dock')) {
+        dom.popoverBackdrop.classList.remove('is-hidden');
+      }
     }
   }
 
@@ -5832,13 +5815,13 @@
 
   function updateExposureResetButtons() {
     const isDefault = state.exposure === 0;
-    if (dom.boothExposureResetBtn) dom.boothExposureResetBtn.disabled = isDefault;
-    if (dom.studioExposureResetBtn) dom.studioExposureResetBtn.disabled = isDefault;
+    if (dom.boothExposureResetBtn) dom.boothExposureResetBtn.classList.toggle('is-hidden', isDefault);
+    if (dom.studioExposureResetBtn) dom.studioExposureResetBtn.classList.toggle('is-hidden', isDefault);
   }
 
   function updateFilterStrengthResetButton() {
     if (dom.filterStrengthResetBtn) {
-      dom.filterStrengthResetBtn.disabled = state.filterStrength === 100;
+      dom.filterStrengthResetBtn.classList.toggle('is-hidden', state.filterStrength === 100);
     }
   }
 
@@ -5906,9 +5889,8 @@
   }
 
   function updateFlashUI() {
-    if (!dom.flashToggleBtn) return;
-    dom.flashToggleBtn.classList.toggle('is-active', state.flashEnabled);
-    dom.flashToggleBtn.textContent = state.flashEnabled ? 'flash' : 'no flash';
+    if (dom.flashToggle) dom.flashToggle.checked = state.flashEnabled;
+    if (dom.flashState) dom.flashState.textContent = state.flashEnabled ? 'on' : 'off';
   }
 
   function resetStudioEdits() {
@@ -5949,6 +5931,11 @@
 
     dom.frameColorSwatches.querySelectorAll('[data-color-id]').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.colorId === state.frameColorId);
+      if (b.dataset.colorId === 'custom' && state.frameColorId === 'custom') {
+        b.style.background = state.customPaperHex;
+      } else if (b.dataset.colorId === 'custom') {
+        b.style.background = '';
+      }
     });
     if (dom.customFrameColorInput) {
       dom.customFrameColorInput.value = state.customPaperHex;
@@ -6002,7 +5989,7 @@
       });
     });
 
-    // 2) Frame color swatches
+    // 2) Frame color swatches (+ 10th circular custom picker swatch)
     dom.frameColorSwatches.innerHTML = '';
     FRAME_COLORS.forEach((c) => {
       const btn = document.createElement('button');
@@ -6021,6 +6008,17 @@
       });
       dom.frameColorSwatches.appendChild(btn);
     });
+    const customSwatchBtn = document.createElement('button');
+    customSwatchBtn.type = 'button';
+    customSwatchBtn.className = 'color-swatch custom-swatch-btn' + (state.frameColorId === 'custom' ? ' is-active' : '');
+    customSwatchBtn.dataset.colorId = 'custom';
+    customSwatchBtn.textContent = '+';
+    customSwatchBtn.title = 'Custom paper color';
+    customSwatchBtn.setAttribute('aria-label', 'Pick custom paper color');
+    customSwatchBtn.addEventListener('click', () => {
+      if (dom.customFrameColorInput) dom.customFrameColorInput.click();
+    });
+    dom.frameColorSwatches.appendChild(customSwatchBtn);
 
     // 3) Frame patterns
     dom.framePatternList.innerHTML = '';
@@ -6040,17 +6038,17 @@
       dom.framePatternList.appendChild(btn);
     });
 
-    // 4) Custom stamp style picker
+    // 4) Custom stamp style picker (clean color dots)
     if (dom.stampStylePicker) {
       dom.stampStylePicker.innerHTML = '';
       STAMP_STYLES.forEach((st) => {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'stamp-style-chip' + (st.id === state.activeStampStyle ? ' is-active' : '');
+        btn.className = 'stamp-style-dot' + (st.id === state.activeStampStyle ? ' is-active' : '');
         btn.dataset.stampStyle = st.id;
-        btn.textContent = st.label;
+        btn.title = `${st.label} stamp`;
+        btn.setAttribute('aria-label', `${st.label} stamp style`);
         btn.style.background = st.bg;
-        btn.style.color = st.text;
         btn.style.borderColor = st.border;
         btn.addEventListener('click', () => {
           state.activeStampStyle = st.id;
@@ -6138,6 +6136,9 @@
         closeAllPopovers();
       }
     });
+    if (dom.popoverBackdrop) {
+      dom.popoverBackdrop.addEventListener('click', closeAllPopovers);
+    }
 
     // Sound Toggle
     dom.soundToggleBtn.addEventListener('click', () => {
@@ -6164,9 +6165,9 @@
         if (devId) startCamera(state.facingMode, devId);
       });
     }
-    if (dom.flashToggleBtn) {
-      dom.flashToggleBtn.addEventListener('click', () => {
-        state.flashEnabled = !state.flashEnabled;
+    if (dom.flashToggle) {
+      dom.flashToggle.addEventListener('change', (e) => {
+        state.flashEnabled = e.target.checked;
         updateFlashUI();
         showToast(state.flashEnabled ? 'screen flash on' : 'screen flash off');
       });
@@ -6396,8 +6397,12 @@
     }
 
     // Studio Navigation, Reset, Sync & Export
-    dom.backToBoothBtn.addEventListener('click', () => switchView('booth'));
+    dom.backToBoothBtn.addEventListener('click', () => {
+      closeAllPopovers();
+      switchView('booth');
+    });
     dom.newSessionBtn.addEventListener('click', async () => {
+      closeAllPopovers();
       if (state.slots.some(Boolean)) {
         const ok = await showConfirmModal({
           title: 'start new roll',
@@ -6430,6 +6435,7 @@
 
     if (dom.resetStudioBtn) {
       dom.resetStudioBtn.addEventListener('click', async () => {
+        closeAllPopovers();
         const ok = await showConfirmModal({
           title: 'reset studio edits',
           message: 'reset frame color, pattern, filter, exposure, and caption to defaults? your photos stay intact.',
@@ -6441,7 +6447,10 @@
     }
 
     if (dom.resyncFramesBtn) {
-      dom.resyncFramesBtn.addEventListener('click', () => resyncAllFrames(true));
+      dom.resyncFramesBtn.addEventListener('click', () => {
+        closeAllPopovers();
+        resyncAllFrames(true);
+      });
     }
     if (dom.modalResyncFramesBtn) {
       dom.modalResyncFramesBtn.addEventListener('click', () => {
@@ -6476,6 +6485,7 @@
     }
 
     dom.syncStyleBtn.addEventListener('click', () => {
+      closeAllPopovers();
       if (!state.p2p.connected) return;
       sendPeerMessage({
         type: 'sync_style',

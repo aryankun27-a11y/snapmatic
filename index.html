@@ -66,11 +66,11 @@
             <span id="privacyBadgeText">local only</span>
           </span>
           <button type="button" class="util-link" id="soundToggleBtn" aria-label="Toggle booth sounds">
-            <span id="soundIconOn"><span class="hide-xs">sound on</span><span class="show-xs">sfx</span></span>
-            <span id="soundIconOff" class="is-hidden">mute</span>
+            <span id="soundIconOn"><span class="hide-xs">sound on</span><span class="show-xs" aria-hidden="true">♪</span></span>
+            <span id="soundIconOff" class="is-hidden"><span class="hide-xs">mute</span><span class="show-xs" aria-hidden="true">♪×</span></span>
           </button>
           <button type="button" class="util-link" id="galleryOpenBtn" aria-label="Open local gallery">
-            gallery (<span id="galleryCount">0</span>)
+            <span class="hide-xs">gallery </span><span class="show-xs">saved </span>(<span id="galleryCount">0</span>)
           </button>
         </div>
       </header>
@@ -103,6 +103,11 @@
               </div>
             </div>
 
+            <!-- Subtle optical rangefinder corner ticks -->
+            <div class="vf-corners" aria-hidden="true">
+              <span></span><span></span><span></span><span></span>
+            </div>
+
             <!-- Quiet HUD Overlay inside Viewfinder -->
             <div class="vf-hud-top">
               <div class="vf-counter">
@@ -110,14 +115,12 @@
                 <span class="vf-status-word" id="boothStatusText">ready</span>
                 <span class="vf-sep">·</span>
                 <span id="shotCounterDisplay">0 / 4</span>
-                <span class="vf-sync-pill is-hidden" id="hdSyncBadge">syncing hd…</span>
-                <button type="button" class="vf-audio-unlock is-hidden" id="audioUnlockBtn">tap to hear</button>
+                <span class="vf-sync-pill is-hidden" id="hdSyncBadge">hd…</span>
+                <button type="button" class="vf-audio-unlock is-hidden" id="audioUnlockBtn">hear</button>
               </div>
 
               <div class="vf-cam-actions">
-                <button type="button" class="vf-text-btn is-hidden" id="micToggleBtn" title="Toggle voice chat with partner">mic off</button>
-                <select id="cameraSelect" class="vf-select is-hidden" aria-label="Select camera" title="Switch camera device"></select>
-                <button type="button" class="vf-text-btn is-active" id="flashToggleBtn" title="Toggle screen flash">flash</button>
+                <button type="button" class="vf-text-btn is-hidden" id="micToggleBtn" title="Toggle voice chat with partner">mic</button>
                 <button type="button" class="vf-text-btn" id="flipCamBtn" title="Switch Front / Back Camera">flip</button>
                 <button type="button" class="vf-text-btn is-active" id="mirrorToggleBtn" title="Toggle Selfie Mirror">mirror</button>
                 <button type="button" class="vf-text-btn" id="uploadPhotosBtn" title="Upload photos from device">upload</button>
@@ -167,9 +170,9 @@
         <aside class="live-strip-column" aria-label="Live photo strip preview">
           <!-- Clean 1-line action bar shown when selecting a filled frame -->
           <div class="slot-action-bar is-hidden" id="mobileSlotActionBar">
-            <span class="slot-bar-label" id="slotBarLabel">frame #1</span>
+            <span class="slot-bar-label" id="slotBarLabel">#1</span>
             <div class="slot-bar-btns">
-              <button type="button" class="slot-bar-btn" id="slotBarRetakeBtn">☞ retake</button>
+              <button type="button" class="slot-bar-btn" id="slotBarRetakeBtn">retake</button>
               <button type="button" class="slot-bar-btn" id="slotBarReplaceBtn">file</button>
               <button type="button" class="slot-bar-btn" id="slotBarSwapBtn">swap</button>
               <button type="button" class="slot-bar-btn is-danger" id="slotBarDeleteBtn">del</button>
@@ -232,12 +235,27 @@
                 </div>
                 <div class="popover-divider"></div>
                 <label class="pop-toggle-row">
+                  <span>screen flash</span>
+                  <input type="checkbox" id="flashToggle" checked />
+                  <span class="pop-toggle-state" id="flashState">on</span>
+                </label>
+                <label class="pop-toggle-row">
                   <span>pose prompts</span>
                   <input type="checkbox" id="posePromptToggle" />
                   <span class="pop-toggle-state" id="posePromptState">off</span>
                 </label>
                 <button type="button" class="pop-action-btn is-hidden" id="rerollPosesBtn">↻ new pose ideas</button>
-                <button type="button" class="pop-action-btn" id="burstPaceBtn">pace: <span id="burstPaceValue">0.9s</span></button>
+                <button type="button" class="pop-toggle-row pop-row-btn" id="burstPaceBtn">
+                  <span>burst pause</span>
+                  <span class="pop-toggle-state is-on" id="burstPaceValue">0.9s</span>
+                </button>
+                <div class="is-hidden" id="cameraSelectWrap">
+                  <div class="popover-divider"></div>
+                  <label class="pop-select-row">
+                    <span>camera</span>
+                    <select id="cameraSelect" class="pop-select" aria-label="Select camera"></select>
+                  </label>
+                </div>
               </div>
             </div>
           </div>
@@ -267,10 +285,13 @@
                     <span>exposure</span>
                     <div class="slider-val-actions">
                       <span id="boothExposureValue">0</span>
-                      <button type="button" class="reset-mini-btn" id="boothExposureResetBtn" disabled title="Reset exposure to 0">reset</button>
+                      <button type="button" class="reset-text-btn is-hidden" id="boothExposureResetBtn" title="Reset exposure to 0">reset</button>
                     </div>
                   </div>
-                  <input type="range" id="boothExposureSlider" class="minimal-range" min="-35" max="45" value="0" />
+                  <div class="range-track-wrap">
+                    <input type="range" id="boothExposureSlider" class="minimal-range" min="-35" max="45" value="0" />
+                    <span class="range-zero-tick" aria-hidden="true"></span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -310,15 +331,22 @@
       <header class="top-bar studio-bar">
         <div class="studio-bar-left">
           <button type="button" class="nav-link" id="backToBoothBtn">← booth</button>
-          <span class="nav-dot" aria-hidden="true">/</span>
-          <button type="button" class="util-link" id="newSessionBtn">new roll</button>
-          <button type="button" class="util-link" id="resetStudioBtn" title="Reset frame, filter & adjustments">reset edits</button>
-          <button type="button" class="util-link is-hidden" id="syncStyleBtn">☞ sync style</button>
-          <button type="button" class="util-link is-hidden" id="resyncFramesBtn" title="Re-exchange HD frames with partner">↻ sync frames</button>
+          <div class="popover-anchor">
+            <button type="button" class="util-link" id="studioMoreBtn" data-popover-trigger="studioMorePopover" aria-expanded="false" aria-label="More studio actions">more ▾</button>
+            <div class="dock-popover dock-popover-down is-hidden" id="studioMorePopover" role="menu">
+              <div class="popover-list">
+                <button type="button" class="pop-action-btn is-hidden" id="syncStyleBtn">☞ sync style to friend</button>
+                <button type="button" class="pop-action-btn is-hidden" id="resyncFramesBtn">↻ sync hd frames</button>
+                <div class="popover-divider is-hidden" id="studioMore2pDivider"></div>
+                <button type="button" class="pop-action-btn" id="resetStudioBtn">↺ reset edits</button>
+                <button type="button" class="pop-action-btn" id="newSessionBtn">+ new roll</button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="studio-bar-right">
-          <button type="button" class="util-link" id="saveGalleryBtn">save local</button>
+          <button type="button" class="util-link" id="saveGalleryBtn">save</button>
           <button type="button" class="btn-outline btn-xs" id="shareStripBtn">
             <span id="shareStripLabel">share</span>
           </button>
@@ -342,7 +370,8 @@
             <canvas id="stripCanvas" aria-label="Interactive photo strip editor"></canvas>
           </div>
           <div class="studio-stage-tools">
-            <button type="button" class="btn-outline btn-xs" id="compareOrigBtn" title="Press and hold to view original ungraded photos">hold: original</button>
+            <button type="button" class="stage-quiet-btn" id="compareOrigBtn" title="Press and hold to view original ungraded photos">hold: original</button>
+            <span class="stage-dot" aria-hidden="true">·</span>
             <div class="studio-retake-row" id="studioRetakeRow" aria-label="Retake individual frame"></div>
           </div>
           <p class="canvas-hint" id="canvasHint">tap a sticker to move, resize, or rotate</p>
@@ -372,7 +401,7 @@
             <div class="tool-group is-hidden" id="studioTogetherSplitWrap">
               <div class="tool-row-head">
                 <span class="tool-label">2-person framing</span>
-                <button type="button" class="reset-mini-btn" id="studioSwapSidesBtn">⇄ swap sides</button>
+                <button type="button" class="reset-text-btn" id="studioSwapSidesBtn">⇄ swap sides</button>
               </div>
               <div class="segmented-group" id="studioSplitSelector">
                 <button type="button" class="seg-btn" data-studio-split="side">side</button>
@@ -382,14 +411,9 @@
             </div>
 
             <div class="tool-group">
-              <div class="tool-row-head">
-                <span class="tool-label">paper color</span>
-                <label class="custom-color-trigger" title="Pick custom paper color">
-                  <span>custom</span>
-                  <input type="color" id="customFrameColorInput" value="#FAF8F2" />
-                </label>
-              </div>
-              <div class="swatch-grid" id="frameColorSwatches"></div>
+              <span class="tool-label">paper color</span>
+              <div class="swatch-grid swatch-grid-10" id="frameColorSwatches"></div>
+              <input type="color" id="customFrameColorInput" value="#FAF8F2" hidden />
             </div>
 
             <div class="tool-group">
@@ -452,7 +476,7 @@
                 <span class="tool-label">intensity</span>
                 <div class="slider-val-actions">
                   <span class="slider-value" id="filterStrengthValue">100%</span>
-                  <button type="button" class="reset-mini-btn" id="filterStrengthResetBtn" disabled title="Reset intensity to 100%">reset</button>
+                  <button type="button" class="reset-text-btn is-hidden" id="filterStrengthResetBtn" title="Reset intensity to 100%">reset</button>
                 </div>
               </div>
               <input type="range" id="filterStrengthSlider" class="minimal-range" min="0" max="100" value="100" />
@@ -463,47 +487,56 @@
                 <span class="tool-label">brightness / exposure</span>
                 <div class="slider-val-actions">
                   <span class="slider-value" id="studioExposureValue">0</span>
-                  <button type="button" class="reset-mini-btn" id="studioExposureResetBtn" disabled title="Reset exposure to 0">reset</button>
+                  <button type="button" class="reset-text-btn is-hidden" id="studioExposureResetBtn" title="Reset exposure to 0">reset</button>
                 </div>
               </div>
-              <input type="range" id="studioExposureSlider" class="minimal-range" min="-35" max="45" value="0" />
+              <div class="range-track-wrap">
+                <input type="range" id="studioExposureSlider" class="minimal-range" min="-35" max="45" value="0" />
+                <span class="range-zero-tick" aria-hidden="true"></span>
+              </div>
             </div>
           </div>
 
           <!-- TAB: STICKERS -->
           <div class="studio-tab-panel" id="panel-stickers">
             <div class="tool-group">
-              <span class="tool-label">custom text stamp</span>
+              <div class="tool-row-head">
+                <span class="tool-label">custom text stamp</span>
+                <div class="stamp-style-row" id="stampStylePicker" role="group" aria-label="Stamp color style"></div>
+              </div>
               <div class="inline-form">
                 <input type="text" id="customStampInput" class="minimal-input" maxlength="16" placeholder="type a word..." />
                 <button type="button" class="btn-yellow btn-xs" id="addCustomStampBtn">add</button>
               </div>
-              <div class="stamp-style-row mt-8" id="stampStylePicker" role="group" aria-label="Stamp color style"></div>
             </div>
 
             <div class="tool-group is-hidden" id="selectedStickerBar">
               <div class="tool-row-head">
                 <span class="tool-label">selected sticker</span>
-                <button type="button" class="reset-mini-btn" id="stickerResetTransformBtn">reset pose</button>
+                <button type="button" class="reset-text-btn" id="stickerResetTransformBtn">reset pose</button>
               </div>
-              <div class="mini-action-row">
-                <button type="button" class="btn-outline btn-xs" id="stickerBringFrontBtn">front</button>
-                <button type="button" class="btn-outline btn-xs" id="stickerSendBackBtn">back</button>
-                <button type="button" class="btn-outline btn-xs" id="stickerFlipBtn">flip</button>
-                <button type="button" class="btn-outline btn-xs" id="stickerDuplicateBtn">dup</button>
-                <button type="button" class="btn-red btn-xs" id="stickerDeleteBtn">delete</button>
+              <div class="segmented-group">
+                <button type="button" class="seg-btn" id="stickerBringFrontBtn">front</button>
+                <button type="button" class="seg-btn" id="stickerSendBackBtn">back</button>
+                <button type="button" class="seg-btn" id="stickerFlipBtn">flip</button>
+                <button type="button" class="seg-btn" id="stickerDuplicateBtn">dup</button>
+                <button type="button" class="seg-btn is-danger-seg" id="stickerDeleteBtn">del</button>
               </div>
               <div class="sticker-sliders mt-8">
-                <div class="slider-header">
-                  <span class="tool-label">size</span>
-                  <span class="slider-value" id="stickerScaleValue">115%</span>
+                <div class="sticker-slider-col">
+                  <div class="slider-header">
+                    <span class="tool-label">size</span>
+                    <span class="slider-value" id="stickerScaleValue">115%</span>
+                  </div>
+                  <input type="range" id="stickerScaleSlider" class="minimal-range" min="35" max="300" value="115" />
                 </div>
-                <input type="range" id="stickerScaleSlider" class="minimal-range" min="35" max="300" value="115" />
-                <div class="slider-header mt-8">
-                  <span class="tool-label">rotate</span>
-                  <span class="slider-value" id="stickerRotateValue">0°</span>
+                <div class="sticker-slider-col">
+                  <div class="slider-header">
+                    <span class="tool-label">rotate</span>
+                    <span class="slider-value" id="stickerRotateValue">0°</span>
+                  </div>
+                  <input type="range" id="stickerRotateSlider" class="minimal-range" min="-180" max="180" value="0" />
                 </div>
-                <input type="range" id="stickerRotateSlider" class="minimal-range" min="-180" max="180" value="0" />
               </div>
             </div>
 
@@ -513,7 +546,7 @@
                 <div class="inline-mini-actions">
                   <button type="button" class="quiet-link" id="stickerUndoBtn" disabled>undo</button>
                   <button type="button" class="quiet-link" id="stickerRedoBtn" disabled>redo</button>
-                  <button type="button" class="quiet-link" id="clearStickersBtn">clear all</button>
+                  <button type="button" class="quiet-link" id="clearStickersBtn">clear</button>
                 </div>
               </div>
               <div class="sticker-grid" id="stickerGrid"></div>
@@ -522,20 +555,16 @@
 
           <!-- TAB: DOODLE -->
           <div class="studio-tab-panel" id="panel-doodle">
-            <div class="tool-group">
-              <label class="minimal-toggle">
-                <input type="checkbox" id="doodleActiveToggle" />
-                <span class="toggle-track"></span>
-                <span>marker drawing active</span>
-              </label>
-            </div>
-
-            <div class="tool-group">
-              <span class="tool-label">tool</span>
-              <div class="segmented-group" id="doodleToolSelector">
+            <div class="doodle-head-row">
+              <div class="segmented-group doodle-tool-seg" id="doodleToolSelector">
                 <button type="button" class="seg-btn is-active" data-doodle-tool="pen">marker</button>
                 <button type="button" class="seg-btn" data-doodle-tool="eraser">eraser</button>
               </div>
+              <label class="minimal-toggle doodle-active-pill">
+                <input type="checkbox" id="doodleActiveToggle" />
+                <span class="toggle-track"></span>
+                <span>draw</span>
+              </label>
             </div>
 
             <div class="tool-group">
@@ -555,10 +584,10 @@
             </div>
 
             <div class="tool-group">
-              <div class="mini-action-row">
-                <button type="button" class="btn-outline btn-xs" id="doodleUndoBtn" disabled>undo</button>
-                <button type="button" class="btn-outline btn-xs" id="doodleRedoBtn" disabled>redo</button>
-                <button type="button" class="btn-red btn-xs" id="doodleClearBtn">clear</button>
+              <div class="segmented-group">
+                <button type="button" class="seg-btn" id="doodleUndoBtn" disabled>undo</button>
+                <button type="button" class="seg-btn" id="doodleRedoBtn" disabled>redo</button>
+                <button type="button" class="seg-btn is-danger-seg" id="doodleClearBtn">clear</button>
               </div>
             </div>
           </div>
@@ -566,6 +595,9 @@
       </div>
     </section>
   </div>
+
+  <!-- ==================== MOBILE SHEET BACKDROP ==================== -->
+  <div class="popover-backdrop is-hidden" id="popoverBackdrop"></div>
 
   <!-- ==================== PRINT-OUT DISPENSER REVEAL ==================== -->
   <div class="print-reveal-overlay is-hidden" id="printRevealOverlay" role="dialog" aria-label="Printing photo strip">
@@ -595,7 +627,7 @@
           <span class="connected-badge">p2p connected</span>
           <p class="connected-room" id="connectedRoomLabel">room: ------</p>
           <p class="connected-meta" id="connectedMethodLabel">direct encrypted stream · zero cloud storage</p>
-          <div class="mini-action-row">
+          <div class="connected-actions">
             <button type="button" class="btn-yellow btn-sm" id="modalResyncFramesBtn">↻ sync hd frames</button>
             <button type="button" class="btn-red btn-sm" id="disconnectPeerBtn">leave room</button>
           </div>
