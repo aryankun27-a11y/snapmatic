@@ -9,10 +9,13 @@
 
   /* ==================== CONSTANTS & CATALOGS ==================== */
   const GALLERY_STORAGE_KEY = 'snapmatic_local_gallery_v1';
+  const PREFS_STORAGE_KEY = 'snapmatic_prefs_v1';
+  const CUSTOM_ICE_STORAGE_KEY = 'snapmatic_custom_ice_v1';
   const IDB_NAME = 'snapmatic_local_db_v1';
-  const IDB_VERSION = 2;
+  const IDB_VERSION = 3;
   const IDB_STORE = 'strips';
   const IDB_SESSION_STORE = 'session';
+  const IDB_BLOB_STORE = 'slot_blobs';
   const MAX_GALLERY_ITEMS = 30;
   const PEER_PREFIX = 'snapmatic-v1-';
   const CHUNK_SIZE = 16000;
@@ -44,12 +47,25 @@
     'point at your friend'
   ];
 
-  const ICE_SERVERS = [
+  const DEFAULT_ICE_SERVERS = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun2.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' }
   ];
+
+  function getActiveIceServers() {
+    try {
+      const raw = localStorage.getItem(CUSTOM_ICE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length) {
+          return [...DEFAULT_ICE_SERVERS, ...parsed];
+        }
+      }
+    } catch (_) {}
+    return DEFAULT_ICE_SERVERS;
+  }
 
   // 2x HD native print-grade dimensions
   const LAYOUTS = {
@@ -773,12 +789,18 @@
     mode: 'solo', // 'solo' | 'together'
     splitStyle: 'side', // 'side' | 'stack' | 'alternate'
     swapSides: false, // canonical Host/Guest side swap (synced in 2P)
+    // Capture & Fine Tone
     layout: 'strip4', // 'strip4' | 'strip3' | 'grid2x2' | 'polaroid'
-    timerMode: 'auto3', // 'auto3' | 'auto5' | 'manual'
+    timerMode: 'auto3', // 'auto3' | 'auto5' | 'single3' | 'manual'
     burstDelayMs: 900, // 900ms classic | 1500ms relaxed
     filterId: 'natural',
     filterStrength: 100,
     exposure: 0, // -35 to +45
+    contrast: 0, // -40 to +40
+    warmth: 0, // -40 to +40
+    saturation: 0, // -50 to +50
+    fade: 0, // 0 to 40
+    partnerBalance: 0, // -35 (brighten local) to +35 (brighten remote)
     posePromptsEnabled: false,
     activePoses: [],
     flashEnabled: true,
@@ -796,8 +818,9 @@
     cameraReady: false,
     micEnabled: false,
     micStream: null,
+    nativeZoomCaps: null, // { min, max, step } if hardware zoom supported
 
-    // Camera Zoom (Smooth GPU-Composited Pinch Zoom, 1x–3x)
+    // Camera Zoom (Smooth Hardware or GPU-Composited Pinch Zoom, 1x–3x)
     cameraZoom: 1,
     cameraZoomCurrent: 1,
     cameraZoomMax: 3,
@@ -807,45 +830,59 @@
     vfPinch: null,
 
     // Capture State
-    // Each slot: { id, shotKey, local, remote, remoteIsHD, mode, hostIsLocal }
+    // Each slot: { id, shotKey, local, remote, remoteIsHD, mode, hostIsLocal, localIsPlaceholder, adjust }
     slots: [null, null, null, null],
     isCapturing: false,
     captureAbort: false,
+    captureStartedAt: 0,
     retakeSlotIndex: null,
     retakeReturnToStudio: false,
     swapSourceSlotIndex: null,
     uploadTargetSlotIndex: null,
     selectedSlotBarIndex: null,
+    dragSlotIndex: null,
     userChoseSplit: false,
+    suppressPersist: false,
 
     // Studio Styling
     activeStudioTab: 'frame',
     frameColorId: 'cream',
     customPaperHex: '#FAF8F2',
     framePatternId: 'solid',
+    cornerStyle: 'sharp', // 'sharp' | 'rounded'
+    adjustSlotIndex: -1, // -1 (none) or 0..3
     caption: "snapmatic '26",
     captionFont: 'typewriter',
     showDateStamp: true,
+    customDateText: '',
+    dateFormat: 'retro', // 'retro' | 'dots' | 'iso'
+    datePlacement: 'last', // 'last' | 'all'
     showGrain: false,
     showVignette: false,
     showLightLeaks: false,
     showHallmark: true,
     comparingOriginal: false,
 
-    // Stickers & Doodles (normalized 0..1 coordinates)
+    // Stickers, Freeform Text, Custom Images & Doodles (normalized 0..1 coordinates)
     stickers: [],
+    stickerImageCache: new Map(), // dataUrl -> HTMLImageElement
     stickerUndoStack: [],
     stickerRedoStack: [],
     selectedStickerId: null,
     activeStampStyle: 'classic',
+    textOverlayMode: 'stamp', // 'stamp' | 'free'
+    stampFont: 'typewriter',
+    sliderUndoArmed: false,
     doodleMode: false,
-    doodleTool: 'pen', // 'pen' | 'eraser'
+    doodleTool: 'pen', // 'pen' | 'highlighter' | 'neon' | 'eraser' | 'pan'
     doodleColor: '#F6EA28',
+    customDoodleHex: '#F6EA28',
     brushSize: 8,
     doodles: [],
     doodleRedoStack: [],
     activeStroke: null,
     activeStrokeStartedAt: 0,
+    spacePanActive: false,
 
     // Canvas caches & interaction
     baseStripCanvas: null,
@@ -866,6 +903,7 @@
     grainTile: null,
     exposureLutCache: new Map(),
     filteredCache: new Map(),
+    slotBlobCache: new Map(), // slotId -> { localBlob, remoteBlob }
     dragOp: null,
     activePointers: new Map(),
     stagePointers: new Map(),
@@ -874,28 +912,20 @@
     stagePanOp: null,
     stripRevision: 0,
     lastSavedStripRevision: -1,
+    lastSavedGalleryItemId: null,
     hasExportedCurrentRoll: false,
     sessionSaveTimer: null,
     boothSyncTimer: null,
+    liveStyleSyncTimer: null,
+    camStateSyncTimer: null,
 
     // Confirm modal
     confirmResolver: null,
 
-    // Print reveal & flipbook modal
+    // Print reveal
     printTimeoutId: null,
-    flipbook: {
-      open: false,
-      frames: [],
-      photoRect: null,
-      speedMs: 500,
-      rafId: null,
-      startTime: 0,
-      recording: false,
-      videoBlob: null,
-      videoExt: 'webm'
-    },
 
-    // Gallery (IndexedDB full-res PNGs)
+    // Gallery (IndexedDB full-res PNGs + editable project snapshots)
     gallery: [],
     lightboxItemId: null,
 
@@ -909,6 +939,11 @@
       lastRoomCode: null,
       lastWasHost: false,
       droppedRoom: false,
+      liveStyleSync: false,
+      remoteMirror: false,
+      remoteZoom: 1,
+      remoteMicEnabled: false,
+      joinTimeoutId: null,
       rttMs: 160,
       peer: null,
       dataConn: null,
@@ -919,6 +954,7 @@
       manualSilentTrack: null,
       manualSilentCtx: null,
       incomingFrames: new Map(),
+      incomingMessages: new Map(),
       pendingRemoteFrames: new Map(), // shotKey -> HTMLCanvasElement
       sendQueue: [],
       sendingFrame: false,
@@ -934,7 +970,7 @@
     'boothView', 'boothStatusLed', 'boothStatusText', 'shotCounterDisplay',
     'hdSyncBadge', 'audioUnlockBtn',
     'togetherRoomPill', 'togetherRoomPillText', 'viewfinderWrap', 'splitViewfinder',
-    'localPane', 'localVideo', 'localPaneBadge', 'localCropGuide', 'zoomResetBtn',
+    'localPane', 'localVideo', 'localPaneBadge', 'localCropGuide', 'zoomControls', 'zoomOutBtn', 'zoomResetBtn', 'zoomInBtn',
     'remotePane', 'remoteVideo', 'remotePaneBadge', 'remoteCropGuide',
     'waitingFriendOverlay', 'waitingOpenInviteBtn', 'livePaperStrip', 'liveStripCaption',
     'mobileSlotActionBar', 'slotBarLabel', 'slotBarRetakeBtn', 'slotBarReplaceBtn',
@@ -951,21 +987,26 @@
     'layoutSelector', 'cropGuideToggle', 'cropGuideState',
     'timerSelector', 'flashToggle', 'flashState', 'posePromptToggle', 'posePromptState', 'rerollPosesBtn', 'burstPaceBtn', 'burstPaceValue',
     'boothFilterList', 'boothExposureSlider', 'boothExposureValue', 'boothExposureResetBtn',
-    'studioView', 'backToBoothBtn', 'studioMoreBtn', 'studioMorePopover', 'studioMore2pDivider', 'newSessionBtn', 'resetStudioBtn', 'syncStyleBtn', 'resyncFramesBtn',
-    'exportPopoverBtn', 'exportPopover', 'downloadPngBtn', 'exportFlipbookBtn', 'exportPrintSheetBtn',
+    'studioView', 'backToBoothBtn', 'studioMoreBtn', 'studioMorePopover', 'studioMore2pDivider', 'liveSyncStyleWrap', 'liveSyncStyleToggle', 'liveSyncStyleState', 'newSessionBtn', 'resetStudioBtn', 'syncStyleBtn', 'resyncFramesBtn',
+    'exportPopoverBtn', 'exportPopover', 'downloadPngBtn', 'downloadJpgBtn', 'exportStoryCardBtn', 'exportPrintSheetBtn', 'exportIndividualBtn',
     'shareStripBtn', 'shareStripLabel', 'saveGalleryBtn',
     'studioWorkspace', 'canvasStageInner', 'stripCanvas', 'studioZoomBtn', 'compareOrigBtn', 'studioRetakeRow', 'canvasHint',
     'studioLayoutSelector', 'studioTogetherSplitWrap', 'studioSplitSelector', 'studioSwapSidesBtn',
-    'frameColorSwatches', 'customFrameColorInput', 'framePatternList', 'captionInput', 'captionFontSelector',
-    'dateStampToggle', 'grainToggle', 'vignetteToggle', 'lightLeakToggle', 'hallmarkToggle',
+    'partnerBalanceSlider', 'partnerBalanceValue', 'partnerBalanceResetBtn',
+    'frameAdjustGroup', 'frameAdjustResetBtn', 'frameAdjustSelector', 'frameAdjustControls',
+    'slotZoomSlider', 'slotZoomValue', 'slotPanXSlider', 'slotPanXValue', 'slotPanYSlider', 'slotPanYValue', 'slotFlipBtn', 'slotRotateBtn',
+    'frameColorSwatches', 'customFrameColorInput', 'framePatternList', 'cornerStyleSelector', 'captionInput', 'captionFontSelector',
+    'dateStampToggle', 'dateStampOptions', 'customDateInput', 'dateFormatSelector', 'datePlacementSelector',
+    'grainToggle', 'vignetteToggle', 'lightLeakToggle', 'hallmarkToggle',
     'studioFilterList', 'filterStrengthSlider', 'filterStrengthValue', 'filterStrengthResetBtn',
     'studioExposureSlider', 'studioExposureValue', 'studioExposureResetBtn',
-    'stickerGrid', 'customStampInput', 'addCustomStampBtn', 'stampStylePicker',
-    'selectedStickerBar', 'stickerResetTransformBtn', 'stickerBringFrontBtn', 'stickerSendBackBtn',
+    'resetToneBtn', 'contrastSlider', 'contrastValue', 'warmthSlider', 'warmthValue', 'saturationSlider', 'saturationValue', 'fadeSlider', 'fadeValue',
+    'stickerGrid', 'textOverlayModeSelector', 'stampFontSelector', 'customStampInput', 'addCustomStampBtn', 'stampStylePicker',
+    'selectedStickerBar', 'editSelectedTextWrap', 'editSelectedTextInput', 'stickerResetTransformBtn', 'stickerBringFrontBtn', 'stickerSendBackBtn',
     'stickerFlipBtn', 'stickerDuplicateBtn', 'stickerDeleteBtn',
     'stickerScaleSlider', 'stickerScaleValue', 'stickerRotateSlider', 'stickerRotateValue',
-    'stickerUndoBtn', 'stickerRedoBtn', 'clearStickersBtn',
-    'doodleToolSelector', 'doodleColorSwatches',
+    'uploadStickerBtn', 'stickerFileInput', 'stickerUndoBtn', 'stickerRedoBtn', 'clearStickersBtn',
+    'doodleToolSelector', 'doodleColorSwatches', 'customDoodleColorInput',
     'brushSizeSlider', 'brushSizeValue', 'brushSizePreview',
     'doodleUndoBtn', 'doodleRedoBtn', 'doodleClearBtn',
     'popoverBackdrop', 'printRevealOverlay', 'printRevealImg',
@@ -975,16 +1016,14 @@
     'peerSetupView', 'peerJsUnavailableNotice',
     'createRoomBtn', 'hostRoomBox', 'roomQrWrap', 'roomQrCanvas', 'hostRoomCodeDisplay', 'copyRoomCodeBtn',
     'copyInviteLinkBtn', 'nativeShareLinkBtn', 'hostWaitingStatus',
-    'joinCodeInput', 'joinRoomBtn', 'joinStatusMsg',
+    'joinCodeInput', 'joinRoomBtn', 'joinStatusMsg', 'customIceInput', 'saveCustomIceBtn', 'resetCustomIceBtn',
     'manualHostBtn', 'manualOfferSection', 'manualOfferOutput', 'copyManualOfferBtn',
     'manualAnswerInput', 'manualApplyAnswerBtn', 'manualGuestOfferInput',
     'manualCreateAnswerBtn', 'manualAnswerSection', 'manualAnswerOutput',
     'copyManualAnswerBtn', 'manualStatusMsg',
     'galleryBackdrop', 'galleryDrawer', 'closeGalleryBtn', 'clearGalleryBtn', 'galleryGrid', 'galleryEmpty',
     'galleryLightbox', 'lightboxCloseBtn', 'lightboxImg', 'lightboxMeta',
-    'lightboxDownloadBtn', 'lightboxShareBtn', 'lightboxDeleteBtn',
-    'flipbookModal', 'closeFlipbookModalBtn', 'flipbookPreviewCanvas', 'flipbookSingleFrameNote',
-    'flipbookSpeedSelector', 'flipbookSaveGifBtn', 'flipbookSaveVideoBtn', 'flipbookVideoReadyBtn', 'flipbookStatus',
+    'lightboxDownloadBtn', 'lightboxShareBtn', 'lightboxEditBtn', 'lightboxDeleteBtn',
     'confirmModal', 'confirmTitle', 'confirmMessage', 'confirmCancelBtn', 'confirmOkBtn',
     'toastContainer'
   ];
@@ -1022,16 +1061,58 @@
     return out;
   }
 
-  function formatRetroDate(d = new Date()) {
-    const yy = String(d.getFullYear()).slice(-2);
+  function formatRetroDate(d = new Date(), fmt = state.dateFormat || 'retro') {
+    const custom = (state.customDateText || '').trim();
+    if (custom) return custom;
+    const yyyy = String(d.getFullYear());
+    const yy = yyyy.slice(-2);
     const mm = String(d.getMonth() + 1).padStart(2, '0');
     const dd = String(d.getDate()).padStart(2, '0');
+    if (fmt === 'dots') return `${mm}.${dd}.${yy}`;
+    if (fmt === 'iso') return `${yyyy}-${mm}-${dd}`;
     return `'${yy} ${mm} ${dd}`;
+  }
+
+  function saveUserPrefs() {
+    try {
+      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({
+        timerMode: state.timerMode,
+        burstDelayMs: state.burstDelayMs,
+        flashEnabled: state.flashEnabled,
+        soundEnabled: state.soundEnabled,
+        showCropGuide: state.showCropGuide,
+        posePromptsEnabled: state.posePromptsEnabled
+      }));
+    } catch (_) {}
+  }
+
+  function loadUserPrefs() {
+    try {
+      const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      if (p && typeof p === 'object') {
+        if (['auto3', 'auto5', 'single3', 'manual'].includes(p.timerMode)) state.timerMode = p.timerMode;
+        if (p.burstDelayMs === 900 || p.burstDelayMs === 1500) state.burstDelayMs = p.burstDelayMs;
+        if (typeof p.flashEnabled === 'boolean') state.flashEnabled = p.flashEnabled;
+        if (typeof p.soundEnabled === 'boolean') state.soundEnabled = p.soundEnabled;
+        if (typeof p.showCropGuide === 'boolean') state.showCropGuide = p.showCropGuide;
+        if (typeof p.posePromptsEnabled === 'boolean') state.posePromptsEnabled = p.posePromptsEnabled;
+      }
+    } catch (_) {}
   }
 
   function markStripChanged() {
     state.stripRevision++;
-    scheduleSessionSave();
+    if (!state.suppressPersist) {
+      scheduleSessionSave();
+      if (state.view === 'studio' && state.p2p.connected && state.p2p.liveStyleSync) {
+        clearTimeout(state.liveStyleSyncTimer);
+        state.liveStyleSyncTimer = setTimeout(() => {
+          sendFullStyleSyncToPartner(false);
+        }, 280);
+      }
+    }
   }
 
   function updateBodyScrollLock() {
@@ -1039,7 +1120,6 @@
       (dom.togetherModal && !dom.togetherModal.classList.contains('is-hidden')) ||
       (dom.galleryDrawer && !dom.galleryDrawer.classList.contains('is-hidden')) ||
       (dom.galleryLightbox && !dom.galleryLightbox.classList.contains('is-hidden')) ||
-      (dom.flipbookModal && !dom.flipbookModal.classList.contains('is-hidden')) ||
       (dom.confirmModal && !dom.confirmModal.classList.contains('is-hidden')) ||
       (dom.printRevealOverlay && !dom.printRevealOverlay.classList.contains('is-hidden'));
     document.body.classList.toggle('is-modal-open', Boolean(anyModalOpen));
@@ -1050,7 +1130,6 @@
       (dom.togetherModal && !dom.togetherModal.classList.contains('is-hidden')) ||
       (dom.galleryDrawer && !dom.galleryDrawer.classList.contains('is-hidden')) ||
       (dom.galleryLightbox && !dom.galleryLightbox.classList.contains('is-hidden')) ||
-      (dom.flipbookModal && !dom.flipbookModal.classList.contains('is-hidden')) ||
       (dom.confirmModal && !dom.confirmModal.classList.contains('is-hidden')) ||
       (dom.printRevealOverlay && !dom.printRevealOverlay.classList.contains('is-hidden'))
     );
@@ -1157,26 +1236,53 @@
     return FRAME_COLORS.find((c) => c.id === colorId) || FRAME_COLORS[0];
   }
 
-  // High-quality progressive resampling for sharp downscaling
-  function drawImageCoverHQ(ctx, source, dx, dy, dw, dh) {
+  // High-quality progressive resampling for sharp downscaling + optional per-slot framing adjust
+  function drawImageCoverHQ(ctx, source, dx, dy, dw, dh, adjust = null) {
     const sw = source.videoWidth || source.naturalWidth || source.width;
     const sh = source.videoHeight || source.naturalHeight || source.height;
     if (!sw || !sh || !dw || !dh) return;
 
+    const adj = adjust || {};
+    const rotDeg = ((Number(adj.rotation) || 0) % 360 + 360) % 360;
+    const isQuarter = rotDeg === 90 || rotDeg === 270;
+    const flipX = Boolean(adj.flipX);
+    const zoom = Math.max(1, Math.min(2.5, Number(adj.zoom) || 1));
+    const panX = Math.max(-50, Math.min(50, Number(adj.panX) || 0)) / 100;
+    const panY = Math.max(-50, Math.min(50, Number(adj.panY) || 0)) / 100;
+
+    // If rotated or flipped, transform into a local rotated coordinate frame
+    if (rotDeg !== 0 || flipX) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(dx, dy, dw, dh);
+      ctx.clip();
+      ctx.translate(dx + dw / 2, dy + dh / 2);
+      if (flipX) ctx.scale(-1, 1);
+      if (rotDeg !== 0) ctx.rotate((rotDeg * Math.PI) / 180);
+      const targetW = isQuarter ? dh : dw;
+      const targetH = isQuarter ? dw : dh;
+      drawImageCoverHQ(ctx, source, -targetW / 2, -targetH / 2, targetW, targetH, { zoom, panX: adj.panX, panY: adj.panY });
+      ctx.restore();
+      return;
+    }
+
     const srcRatio = sw / sh;
     const dstRatio = dw / dh;
-    let sx = 0;
-    let sy = 0;
-    let sWidth = sw;
-    let sHeight = sh;
+    let baseW = sw;
+    let baseH = sh;
 
     if (srcRatio > dstRatio) {
-      sWidth = sh * dstRatio;
-      sx = (sw - sWidth) / 2;
+      baseW = sh * dstRatio;
     } else {
-      sHeight = sw / dstRatio;
-      sy = (sh - sHeight) / 2;
+      baseH = sw / dstRatio;
     }
+
+    const sWidth = baseW / zoom;
+    const sHeight = baseH / zoom;
+    const maxShiftX = Math.max(0, (sw - sWidth) / 2);
+    const maxShiftY = Math.max(0, (sh - sHeight) / 2);
+    const sx = (sw - sWidth) / 2 - panX * 2 * maxShiftX;
+    const sy = (sh - sHeight) / 2 - panY * 2 * maxShiftY;
 
     ctx.save();
     ctx.imageSmoothingEnabled = true;
@@ -1203,31 +1309,67 @@
   /* ==================== CAMERA, CROP GUIDES & UPLOAD ENGINE ==================== */
   function getActiveCameraZoom() {
     if (!state.cameraReady) return 1;
+    // If native hardware zoom is active, the video track itself is already zoomed
+    if (state.nativeZoomCaps) return 1;
     const z = state.cameraZoomCurrent;
     return Number.isFinite(z) && z > 1.005 ? z : 1;
   }
 
+  function applyHardwareZoomIfSupported(targetZoom) {
+    if (!state.nativeZoomCaps || !state.localStream) return false;
+    const track = state.localStream.getVideoTracks()[0];
+    if (!track || !track.applyConstraints) return false;
+    const { min, max } = state.nativeZoomCaps;
+    const clamped = Math.min(max, Math.max(min, targetZoom));
+    track.applyConstraints({ advanced: [{ zoom: clamped }] }).catch(() => {
+      state.nativeZoomCaps = null;
+      applyCameraZoomTransform();
+    });
+    return true;
+  }
+
   function applyCameraZoomTransform() {
     if (!dom.localVideo) return;
-    const z = state.cameraReady ? Math.max(1, state.cameraZoomCurrent) : 1;
+    const z = state.cameraReady && !state.nativeZoomCaps ? Math.max(1, state.cameraZoomCurrent) : 1;
     const sx = (state.mirror ? -1 : 1) * z;
     dom.localVideo.style.transform = `translate3d(0, 0, 0) scale3d(${sx.toFixed(5)}, ${z.toFixed(5)}, 1)`;
   }
 
+  function applyRemoteVideoTransform() {
+    if (!dom.remoteVideo) return;
+    const z = Math.max(1, Math.min(3, state.p2p.remoteZoom || 1));
+    const sx = (state.p2p.remoteMirror ? -1 : 1) * z;
+    dom.remoteVideo.style.transform = `translate3d(0, 0, 0) scale3d(${sx.toFixed(5)}, ${z.toFixed(5)}, 1)`;
+  }
+
+  function broadcastCamStateToPeer() {
+    if (!state.p2p.connected) return;
+    clearTimeout(state.camStateSyncTimer);
+    state.camStateSyncTimer = setTimeout(() => {
+      if (!state.p2p.connected) return;
+      sendPeerMessage({
+        type: 'peer_cam_state',
+        mirror: Boolean(state.mirror),
+        zoom: state.nativeZoomCaps ? 1 : Number(Math.max(1, state.cameraZoom).toFixed(2))
+      });
+    }, 60);
+  }
+
   function updateZoomUI() {
-    if (!dom.zoomResetBtn) return;
-    const z = state.cameraZoomCurrent;
-    const show = state.cameraReady && (z >= 1.05 || state.cameraZoom >= 1.05);
-    dom.zoomResetBtn.classList.toggle('is-hidden', !show);
-    if (show) {
-      const label = `${Math.max(1.1, z).toFixed(1)}×`;
-      if (label !== state.cameraZoomLastLabel) {
-        state.cameraZoomLastLabel = label;
-        dom.zoomResetBtn.textContent = label;
-      }
-    } else if (state.cameraZoomLastLabel) {
-      state.cameraZoomLastLabel = '';
+    if (dom.zoomControls) {
+      dom.zoomControls.classList.toggle('is-hidden', !state.cameraReady);
+      const isZoomed = state.cameraReady && (state.cameraZoomCurrent >= 1.05 || state.cameraZoom >= 1.05);
+      dom.zoomControls.classList.toggle('is-zoomed', isZoomed);
     }
+    if (!dom.zoomResetBtn) return;
+    const z = state.cameraReady ? Math.max(1, state.cameraZoomCurrent) : 1;
+    const label = `${z.toFixed(1)}×`;
+    if (label !== state.cameraZoomLastLabel) {
+      state.cameraZoomLastLabel = label;
+      dom.zoomResetBtn.textContent = label;
+    }
+    if (dom.zoomOutBtn) dom.zoomOutBtn.disabled = z <= 1.02;
+    if (dom.zoomInBtn) dom.zoomInBtn.disabled = z >= state.cameraZoomMax - 0.02;
   }
 
   function stopCameraZoomAnim() {
@@ -1249,15 +1391,16 @@
     if (Math.abs(diff) < 0.0012) {
       state.cameraZoomCurrent = state.cameraZoom;
       state.cameraZoomLastTs = 0;
+      if (state.nativeZoomCaps) applyHardwareZoomIfSupported(state.cameraZoomCurrent);
       applyCameraZoomTransform();
       updateZoomUI();
       return;
     }
 
-    // Tight tracking while pinching; smooth camera-app glide on pill tap reset or release snap
     const speed = state.vfPinch ? 38 : 16;
     const alpha = 1 - Math.exp(-dt * speed);
     state.cameraZoomCurrent += diff * alpha;
+    if (state.nativeZoomCaps) applyHardwareZoomIfSupported(state.cameraZoomCurrent);
     applyCameraZoomTransform();
     updateZoomUI();
 
@@ -1272,10 +1415,12 @@
     if (clamped < 1.005) clamped = 1;
 
     state.cameraZoom = clamped;
+    broadcastCamStateToPeer();
 
     if (immediate) {
       stopCameraZoomAnim();
       state.cameraZoomCurrent = clamped;
+      if (state.nativeZoomCaps) applyHardwareZoomIfSupported(clamped);
       applyCameraZoomTransform();
       updateZoomUI();
       return;
@@ -1293,8 +1438,10 @@
     state.cameraZoomCurrent = 1;
     state.cameraZoomLastLabel = '';
     state.vfPinch = null;
+    if (state.nativeZoomCaps) applyHardwareZoomIfSupported(1);
     applyCameraZoomTransform();
     updateZoomUI();
+    broadcastCamStateToPeer();
   }
 
   function stopCameraTracks(stream = state.localStream) {
@@ -1404,8 +1551,26 @@
       const vTrack = newStream.getVideoTracks()[0];
       const settings = vTrack && vTrack.getSettings ? vTrack.getSettings() : {};
       if (settings.deviceId) state.selectedDeviceId = settings.deviceId;
-      const actualFacing = settings.facingMode || facing;
+      const actualFacing = settings.facingMode || (deviceId ? 'user' : facing);
       state.mirror = actualFacing !== 'environment';
+
+      // Detect native optical/digital hardware zoom if supported by the camera
+      state.nativeZoomCaps = null;
+      state.cameraZoomMax = 3;
+      if (vTrack && typeof vTrack.getCapabilities === 'function') {
+        try {
+          const caps = vTrack.getCapabilities();
+          if (caps && caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number' && caps.zoom.max > caps.zoom.min) {
+            state.nativeZoomCaps = {
+              min: Math.max(1, caps.zoom.min),
+              max: Math.min(5, caps.zoom.max),
+              step: caps.zoom.step || 0.1
+            };
+            state.cameraZoomMax = Math.min(4, state.nativeZoomCaps.max);
+          }
+        } catch (_) {}
+      }
+
       resetCameraZoomState();
       updateMirrorUI();
 
@@ -1478,10 +1643,13 @@
       if (videoSender) {
         videoSender.replaceTrack(newTrack).catch(() => {});
       } else if (state.p2p.peer && state.p2p.partnerPeerId) {
-        // Re-initiate media stream if previously started without a video track
         const call = state.p2p.peer.call(state.p2p.partnerPeerId, newStream);
         if (call) wirePeerJsMediaCall(call);
       }
+    } else if (state.p2p.connected && state.p2p.method === 'peerjs' && state.p2p.peer && state.p2p.partnerPeerId) {
+      // Initiate media call if peer connected earlier without captureStream / camera
+      const call = state.p2p.peer.call(state.p2p.partnerPeerId, newStream);
+      if (call) wirePeerJsMediaCall(call);
     }
     if (state.p2p.manualPc) {
       const senders = state.p2p.manualPc.getSenders();
@@ -1634,7 +1802,10 @@
       return;
     }
 
-    let cursor = specificSlot !== null ? specificSlot : state.slots.findIndex((s, i) => i < layoutCfg.count && !s);
+    // Prioritize empty slots OR slots holding a partner upload where local is still a placeholder
+    let cursor = specificSlot !== null
+      ? specificSlot
+      : state.slots.findIndex((s, i) => i < layoutCfg.count && (!s || s.localIsPlaceholder));
     if (cursor === -1) cursor = 0;
 
     let added = 0;
@@ -1656,8 +1827,10 @@
           local: localCanvas,
           remote: remoteCanvas,
           remoteIsHD,
+          localIsPlaceholder: false,
           mode: state.mode,
-          hostIsLocal: state.p2p.isHost
+          hostIsLocal: state.p2p.isHost,
+          adjust: (existing && existing.adjust) || { panX: 0, panY: 0, zoom: 1, rotation: 0, flipX: false }
         };
 
         if (state.mode === 'together' && state.p2p.connected) {
@@ -1685,11 +1858,26 @@
   }
 
   /* ==================== CAPTURE, SYNCED BURST & SLOT MANAGEMENT ==================== */
-  function triggerFlash() {
-    if (!state.flashEnabled) return;
+  async function illuminateFlashForCapture() {
+    if (!state.flashEnabled || !dom.flashOverlay) return;
     dom.flashOverlay.classList.remove('is-flashing');
-    void dom.flashOverlay.offsetWidth;
-    dom.flashOverlay.classList.add('is-flashing');
+    dom.flashOverlay.classList.add('is-illuminating');
+    // Hold full-viewport warm-white light briefly so camera auto-exposure adjusts & lights face
+    await sleep(190);
+  }
+
+  function releaseFlashAfterCapture() {
+    if (!dom.flashOverlay) return;
+    dom.flashOverlay.classList.remove('is-illuminating');
+  }
+
+  function getFilledCount(layoutId = state.layout) {
+    const count = getLayoutConfig(layoutId).count;
+    let filled = 0;
+    for (let i = 0; i < count; i++) {
+      if (state.slots[i] && !state.slots[i].localIsPlaceholder) filled++;
+    }
+    return filled;
   }
 
   function setBoothStatus(text, style = 'ready') {
@@ -1698,15 +1886,6 @@
     if (style === 'busy') dom.boothStatusLed.classList.add('is-busy');
     else if (style === 'amber') dom.boothStatusLed.classList.add('is-amber');
     else dom.boothStatusLed.classList.add('is-ready');
-  }
-
-  function getFilledCount(layoutId = state.layout) {
-    const count = getLayoutConfig(layoutId).count;
-    let filled = 0;
-    for (let i = 0; i < count; i++) {
-      if (state.slots[i]) filled++;
-    }
-    return filled;
   }
 
   function updateShutterCopy() {
@@ -1727,7 +1906,7 @@
       return;
     }
 
-    if (state.timerMode === 'manual') {
+    if (state.timerMode === 'manual' || state.timerMode === 'single3') {
       dom.shutterLabel.textContent = filled >= cfg.count ? 'reshoot' : `snap #${filled + 1}`;
     } else {
       dom.shutterLabel.textContent = filled > 0 && remaining > 0 ? 'finish roll' : filled >= cfg.count ? 'reshoot' : 'start burst';
@@ -1812,6 +1991,7 @@
   function abortCapture(broadcast = true) {
     state.captureAbort = true;
     state.isCapturing = false;
+    releaseFlashAfterCapture();
     dom.countdownOverlay.classList.add('is-hidden');
     setBoothStatus(state.p2p.connected ? 'linked · p2p' : 'ready', 'ready');
     updateShutterCopy();
@@ -1843,8 +2023,12 @@
     return true;
   }
 
-  function snapSlotNow(slotIndex, shotKey = uid()) {
-    triggerFlash();
+  async function snapSlotNow(slotIndex, shotKey = uid()) {
+    await illuminateFlashForCapture();
+    if (state.captureAbort) {
+      releaseFlashAfterCapture();
+      return;
+    }
     SoundFX.playShutter();
 
     const localCanvas = captureVideoFrameToCanvas(dom.localVideo, state.mirror, getActiveCameraZoom()) || makeFallbackCanvas('YOU');
@@ -1852,30 +2036,33 @@
     let remoteIsHD = false;
 
     if (state.mode === 'together') {
-      // 1) First check if partner's crisp HD frame already arrived for this exact shotKey
       if (state.p2p.pendingRemoteFrames.has(shotKey)) {
         remoteCanvas = state.p2p.pendingRemoteFrames.get(shotKey);
         state.p2p.pendingRemoteFrames.delete(shotKey);
         remoteIsHD = true;
       } else if (state.slots[slotIndex] && state.slots[slotIndex].shotKey === shotKey && state.slots[slotIndex].remoteIsHD) {
-        // Never overwrite an already-delivered HD frame for this shot!
         remoteCanvas = state.slots[slotIndex].remote;
         remoteIsHD = true;
       } else {
-        // Provisional live video snapshot until partner's HD frame arrives over DataChannel
-        remoteCanvas = captureVideoFrameToCanvas(dom.remoteVideo, false) || makeFallbackCanvas('PARTNER');
+        // Match partner's live mirror & zoom for provisional preview so there is zero flip jump
+        remoteCanvas = captureVideoFrameToCanvas(dom.remoteVideo, state.p2p.remoteMirror, state.p2p.remoteZoom || 1) || makeFallbackCanvas('PARTNER');
         remoteIsHD = false;
       }
     }
 
+    releaseFlashAfterCapture();
+
+    const prevAdj = state.slots[slotIndex] && state.slots[slotIndex].adjust;
     state.slots[slotIndex] = {
       id: uid(),
       shotKey,
       local: localCanvas,
       remote: remoteCanvas,
       remoteIsHD,
+      localIsPlaceholder: false,
       mode: state.mode,
-      hostIsLocal: state.p2p.isHost
+      hostIsLocal: state.p2p.isHost,
+      adjust: prevAdj || { panX: 0, panY: 0, zoom: 1, rotation: 0, flipX: false }
     };
 
     state.hasExportedCurrentRoll = false;
@@ -1906,7 +2093,7 @@
     if (!dom.poseCuePill) return;
     const show =
       state.posePromptsEnabled &&
-      state.timerMode === 'manual' &&
+      (state.timerMode === 'manual' || state.timerMode === 'single3') &&
       !state.isCapturing &&
       state.retakeSlotIndex === null &&
       state.swapSourceSlotIndex === null;
@@ -1918,7 +2105,7 @@
 
     if (!state.activePoses.length) state.activePoses = pickShuffledPoses(4);
     const cfg = getLayoutConfig();
-    const nextIdx = state.slots.findIndex((s, i) => i < cfg.count && !s);
+    const nextIdx = state.slots.findIndex((s, i) => i < cfg.count && (!s || s.localIsPlaceholder));
     const poseIdx = nextIdx === -1 ? 0 : nextIdx % state.activePoses.length;
     dom.poseCueText.textContent = `pose #${poseIdx + 1}: ${state.activePoses[poseIdx]}`;
     dom.poseCuePill.classList.remove('is-hidden');
@@ -1932,12 +2119,22 @@
     timerMode = state.timerMode,
     burstDelayMs = state.burstDelayMs,
     retakeSlot = state.retakeSlotIndex,
+    returnToStudioOverride = null,
     poses = null,
     startDelayMs = 0
   } = {}) {
     if (state.isCapturing) {
-      if (!fromRemote) abortCapture(true);
-      return;
+      if (!fromRemote) {
+        abortCapture(true);
+        return;
+      }
+      // Simultaneous shutter race resolution: Host's trigger is canonical!
+      if (!state.p2p.isHost && performance.now() - state.captureStartedAt < 1200) {
+        abortCapture(false);
+        await sleep(30);
+      } else {
+        return;
+      }
     }
 
     SoundFX.unlock();
@@ -1953,22 +2150,34 @@
       ? clearFirst
       : (retakeSlot === null && getFilledCount() >= layoutCfg.count);
 
+    // Protect existing roll from accidental overwrite when user presses Shutter/Space on a full roll
+    if (shouldClear && !fromRemote && (state.slots.some(Boolean) || state.stickers.length > 0 || state.doodles.length > 0)) {
+      const ok = await showConfirmModal({
+        title: 'start fresh roll',
+        message: 'your current roll is full. clear existing photos, stickers, and doodles to shoot a new roll?',
+        confirmLabel: 'reshoot',
+        danger: true
+      });
+      if (!ok) return;
+    }
+
     // Determine exact slot list upfront so both 2P devices shoot identical indices
+    const isSingleMode = timerMode === 'manual' || timerMode === 'single3';
     let planSlots = Array.isArray(targetSlots) ? targetSlots.slice() : null;
     if (!planSlots) {
       if (retakeSlot !== null) {
         planSlots = [retakeSlot];
       } else if (shouldClear) {
-        planSlots = timerMode === 'manual'
+        planSlots = isSingleMode
           ? [0]
           : Array.from({ length: layoutCfg.count }, (_, i) => i);
-      } else if (timerMode === 'manual') {
-        const nextIdx = state.slots.findIndex((s, i) => i < layoutCfg.count && !s);
+      } else if (isSingleMode) {
+        const nextIdx = state.slots.findIndex((s, i) => i < layoutCfg.count && (!s || s.localIsPlaceholder));
         planSlots = nextIdx !== -1 ? [nextIdx] : [0];
       } else {
         planSlots = [];
         for (let i = 0; i < layoutCfg.count; i++) {
-          if (!state.slots[i]) planSlots.push(i);
+          if (!state.slots[i] || state.slots[i].localIsPlaceholder) planSlots.push(i);
         }
       }
     }
@@ -1984,6 +2193,10 @@
     const plannedLeadMs = (!fromRemote && state.mode === 'together' && state.p2p.connected)
       ? Math.max(240, halfRtt + 120)
       : startDelayMs;
+
+    const shouldReturnToStudio = returnToStudioOverride !== null
+      ? Boolean(returnToStudioOverride)
+      : Boolean(state.retakeReturnToStudio);
 
     // Broadcast deterministic synchronized capture plan to partner
     if (!fromRemote && state.mode === 'together' && state.p2p.connected) {
@@ -2001,6 +2214,7 @@
         filterStrength: state.filterStrength,
         exposure: state.exposure,
         retakeSlot,
+        returnToStudio: shouldReturnToStudio,
         poses: activePoses,
         startDelayMs: plannedLeadMs
       });
@@ -2008,6 +2222,8 @@
 
     if (shouldClear) {
       state.slots = [null, null, null, null];
+      state.adjustSlotIndex = -1;
+      state.slotBlobCache.clear();
       state.p2p.pendingRemoteFrames.clear();
       clearStripDecorations({ resetTab: true, resetView: true });
       markStripChanged();
@@ -2017,6 +2233,7 @@
 
     state.isCapturing = true;
     state.captureAbort = false;
+    state.captureStartedAt = performance.now();
     updatePoseCueUI();
     setBoothStatus('shooting', 'busy');
     updateShutterCopy();
@@ -2033,35 +2250,41 @@
         if (state.captureAbort) return;
       }
 
-      const countdownSecs = timerMode === 'auto5' ? 5 : timerMode === 'auto3' ? 3 : 0;
+      const countdownSecs = timerMode === 'auto5' ? 5 : (timerMode === 'auto3' || timerMode === 'single3') ? 3 : 0;
 
       // Case 1: Retake single slot
       if (retakeSlot !== null) {
         const slotIdx = planSlots[0];
-        const returnToStudio = state.retakeReturnToStudio;
-        if (countdownSecs > 0) {
+        // Enforce a 3s countdown on 2P retakes even in instant mode so partner isn't caught off-guard
+        const retakeCountdown = countdownSecs > 0 ? countdownSecs : (state.mode === 'together' && state.p2p.connected ? 3 : 0);
+        if (retakeCountdown > 0) {
           const poseCue = activePoses && activePoses[0] ? ` · ${activePoses[0]}` : '';
-          const ok = await runCountdown(countdownSecs, `retaking #${slotIdx + 1}${poseCue}`, performance.now() + countdownSecs * 1000);
+          const ok = await runCountdown(retakeCountdown, `retaking #${slotIdx + 1}${poseCue}`, performance.now() + retakeCountdown * 1000);
           if (!ok) return;
         }
-        snapSlotNow(slotIdx, `${activeSessionId}_${slotIdx}`);
+        await snapSlotNow(slotIdx, `${activeSessionId}_${slotIdx}`);
         clearRetakeMode();
         if (state.mode === 'together' && state.p2p.connected) {
           await waitForPendingRemoteFrames([slotIdx], 3500);
-        } else if (returnToStudio) {
-          await sleep(320);
+        } else if (shouldReturnToStudio) {
+          await sleep(280);
         }
-        if (returnToStudio && !state.captureAbort) {
+        if (shouldReturnToStudio && !state.captureAbort) {
           switchView('studio');
           showToast(`frame #${slotIdx + 1} updated`);
         }
         return;
       }
 
-      // Case 2: Manual mode (1 synced shot per press)
-      if (timerMode === 'manual') {
+      // Case 2: Single-shot modes (instant manual or 3s single)
+      if (isSingleMode) {
         const idx = planSlots[0];
-        snapSlotNow(idx, `${activeSessionId}_${idx}`);
+        if (countdownSecs > 0) {
+          const poseCue = activePoses && activePoses[idx] ? ` · ${activePoses[idx]}` : '';
+          const ok = await runCountdown(countdownSecs, `frame ${idx + 1} of ${layoutCfg.count}${poseCue}`, performance.now() + countdownSecs * 1000);
+          if (!ok || state.captureAbort) return;
+        }
+        await snapSlotNow(idx, `${activeSessionId}_${idx}`);
         if (state.mode === 'together' && state.p2p.connected) {
           await waitForPendingRemoteFrames([idx], 3000);
         }
@@ -2072,7 +2295,7 @@
       }
 
       // Case 3: Anchored auto-burst (zero cumulative clock drift across shots)
-      const stepMs = countdownSecs * 1000 + burstDelayMs;
+      const stepMs = countdownSecs * 1000 + burstDelayMs + (state.flashEnabled ? 200 : 0);
       const burstStart = performance.now();
 
       for (let step = 0; step < planSlots.length; step++) {
@@ -2084,7 +2307,7 @@
         const ok = await runCountdown(countdownSecs, `frame ${slotIdx + 1} of ${layoutCfg.count}${poseCue}`, snapDeadline);
         if (!ok || state.captureAbort) return;
 
-        snapSlotNow(slotIdx, `${activeSessionId}_${slotIdx}`);
+        await snapSlotNow(slotIdx, `${activeSessionId}_${slotIdx}`);
 
         if (step < planSlots.length - 1) {
           const nextCountdownStart = burstStart + (step + 1) * stepMs;
@@ -2095,16 +2318,16 @@
 
       if (!state.captureAbort && getFilledCount() >= layoutCfg.count) {
         if (state.mode === 'together' && state.p2p.connected) {
-          // Wait for every partner HD frame to finish transferring before printing!
           await waitForPendingRemoteFrames(planSlots, 4500);
         } else {
-          await sleep(450);
+          await sleep(400);
         }
         if (!state.captureAbort) {
           openPrintRevealAndStudio();
         }
       }
     } finally {
+      releaseFlashAfterCapture();
       state.isCapturing = false;
       state.captureAbort = false;
       dom.countdownOverlay.classList.add('is-hidden');
@@ -2176,6 +2399,16 @@
     }
   }
 
+  function syncLivePaperStripTheme() {
+    if (!dom.livePaperStrip) return;
+    const colorCfg = getFrameColorConfig();
+    dom.livePaperStrip.style.background = colorCfg.bg;
+    if (dom.liveStripCaption) {
+      dom.liveStripCaption.style.color = colorCfg.ink;
+      dom.liveStripCaption.style.opacity = '0.72';
+    }
+  }
+
   function renderFilmTray() {
     const cfg = getLayoutConfig();
     const filled = getFilledCount();
@@ -2189,6 +2422,7 @@
     dom.filmSlotsContainer.setAttribute('data-count', String(cfg.count));
     if (dom.livePaperStrip) {
       dom.livePaperStrip.setAttribute('data-layout', state.layout);
+      syncLivePaperStripTheme();
     }
     dom.filmSlotsContainer.innerHTML = '';
 
@@ -2205,6 +2439,41 @@
       if (state.retakeSlotIndex === i) cell.classList.add('is-retaking');
       if (state.selectedSlotBarIndex === i) cell.classList.add('is-selected-slot');
       if (state.swapSourceSlotIndex === i) cell.classList.add('is-swap-source');
+
+      // Drag-and-drop slot reordering
+      cell.draggable = Boolean(slot);
+      cell.addEventListener('dragstart', (e) => {
+        if (!slot || state.isCapturing) {
+          e.preventDefault();
+          return;
+        }
+        state.dragSlotIndex = i;
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', String(i));
+        }
+      });
+      cell.addEventListener('dragover', (e) => {
+        if (state.dragSlotIndex === null || state.dragSlotIndex === i) return;
+        e.preventDefault();
+        cell.classList.add('is-drag-over');
+      });
+      cell.addEventListener('dragleave', () => {
+        cell.classList.remove('is-drag-over');
+      });
+      cell.addEventListener('drop', (e) => {
+        e.preventDefault();
+        cell.classList.remove('is-drag-over');
+        const fromIdx = state.dragSlotIndex;
+        state.dragSlotIndex = null;
+        if (fromIdx !== null && fromIdx !== i) {
+          swapSlots(fromIdx, i, true);
+        }
+      });
+      cell.addEventListener('dragend', () => {
+        state.dragSlotIndex = null;
+        dom.filmSlotsContainer.querySelectorAll('.is-drag-over').forEach((el) => el.classList.remove('is-drag-over'));
+      });
 
       const num = document.createElement('span');
       num.className = 'film-slot-num';
@@ -2253,7 +2522,28 @@
           dom.slotFileInput.click();
         });
 
-        actions.append(retakeBtn, upBtn);
+        const swapBtn = document.createElement('button');
+        swapBtn.type = 'button';
+        swapBtn.className = 'slot-act-btn';
+        swapBtn.textContent = 'swap';
+        swapBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (state.isCapturing) return;
+          closeSlotActionBar();
+          enterSwapMode(i);
+        });
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'slot-act-btn is-danger';
+        delBtn.textContent = 'del';
+        delBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (state.isCapturing) return;
+          deleteSlot(i, true);
+        });
+
+        actions.append(retakeBtn, upBtn, swapBtn, delBtn);
         cell.appendChild(actions);
       } else {
         const ph = document.createElement('span');
@@ -2374,14 +2664,46 @@
       return;
     }
 
+    const adj = slot.adjust || null;
     const pair = getOrderedPairForSlot(slot);
     if (!pair.isTogether) {
-      drawImageCoverHQ(ctx, pair.first, x, y, w, h);
+      drawImageCoverHQ(ctx, pair.first, x, y, w, h, adj);
       return;
     }
 
-    // In 1-shot Polaroid, alternating would hide one person — use side-by-side automatically
     const effectiveSplit = state.splitStyle === 'alternate' && getLayoutConfig().count === 1 ? 'side' : state.splitStyle;
+
+    // Helper to apply 2P lighting balance (partnerBalance < 0 brightens local, > 0 brightens remote)
+    const getBalancedSource = (src) => {
+      if (!state.partnerBalance || !src) return src;
+      const isLocalSrc = src === slot.local;
+      const delta = isLocalSrc ? -state.partnerBalance : state.partnerBalance;
+      if (delta === 0) return src;
+      const bKey = `bal_${slot.id}_${isLocalSrc ? 'L' : 'R'}_${delta}`;
+      if (state.filteredCache.has(bKey)) return state.filteredCache.get(bKey);
+      const sw = src.width || 640;
+      const sh = src.height || 480;
+      const c = document.createElement('canvas');
+      c.width = sw;
+      c.height = sh;
+      const bctx = c.getContext('2d', { willReadFrequently: true });
+      bctx.drawImage(src, 0, 0, sw, sh);
+      const lut = getExposureLut(delta);
+      const imgData = bctx.getImageData(0, 0, sw, sh);
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        d[i] = lut[d[i]];
+        d[i + 1] = lut[d[i + 1]];
+        d[i + 2] = lut[d[i + 2]];
+      }
+      bctx.putImageData(imgData, 0, 0);
+      if (state.filteredCache.size > 24) state.filteredCache.clear();
+      state.filteredCache.set(bKey, c);
+      return c;
+    };
+
+    const firstSrc = getBalancedSource(pair.first);
+    const secondSrc = getBalancedSource(pair.second);
 
     if (effectiveSplit === 'side') {
       const halfW = Math.floor(w / 2);
@@ -2389,14 +2711,14 @@
       ctx.beginPath();
       ctx.rect(x, y, halfW, h);
       ctx.clip();
-      drawImageCoverHQ(ctx, pair.first, x, y, halfW, h);
+      drawImageCoverHQ(ctx, firstSrc, x, y, halfW, h, adj);
       ctx.restore();
 
       ctx.save();
       ctx.beginPath();
       ctx.rect(x + halfW, y, w - halfW, h);
       ctx.clip();
-      drawImageCoverHQ(ctx, pair.second, x + halfW, y, w - halfW, h);
+      drawImageCoverHQ(ctx, secondSrc, x + halfW, y, w - halfW, h, adj);
       ctx.restore();
 
       ctx.fillStyle = 'rgba(20, 14, 11, 0.32)';
@@ -2407,22 +2729,21 @@
       ctx.beginPath();
       ctx.rect(x, y, w, halfH);
       ctx.clip();
-      drawImageCoverHQ(ctx, pair.first, x, y, w, halfH);
+      drawImageCoverHQ(ctx, firstSrc, x, y, w, halfH, adj);
       ctx.restore();
 
       ctx.save();
       ctx.beginPath();
       ctx.rect(x, y + halfH, w, h - halfH);
       ctx.clip();
-      drawImageCoverHQ(ctx, pair.second, x, y + halfH, w, h - halfH);
+      drawImageCoverHQ(ctx, secondSrc, x, y + halfH, w, h - halfH, adj);
       ctx.restore();
 
       ctx.fillStyle = 'rgba(20, 14, 11, 0.32)';
       ctx.fillRect(x, y + halfH - 1, w, 2);
     } else {
-      // Canonical alternating frames: 0,2 -> first (Host or swapped), 1,3 -> second
-      const src = slotIndex % 2 === 0 ? pair.first : pair.second;
-      drawImageCoverHQ(ctx, src, x, y, w, h);
+      const src = slotIndex % 2 === 0 ? firstSrc : secondSrc;
+      drawImageCoverHQ(ctx, src, x, y, w, h, adj);
     }
   }
 
@@ -2431,7 +2752,7 @@
       return state.exposureLutCache.get(exposure);
     }
     const lut = new Uint8Array(256);
-    const ev = exposure / 30; // ~ -1.17 to +1.50 stops
+    const ev = exposure / 30;
     const gamma = Math.pow(2, -ev * 0.65);
     for (let i = 0; i < 256; i++) {
       const u = i / 255;
@@ -2442,20 +2763,54 @@
   }
 
   function getLiveCssFilter() {
-    const base = getFilterConfig().css;
-    const strength = state.filterStrength / 100;
-    let filterPart = base === 'none' || strength <= 0 ? '' : base;
-    // Note: CSS filter cannot blend arbitrary chains easily, keep clean if > 0
-    if (state.exposure === 0) return filterPart || 'none';
-    const expMult = Math.pow(2, (state.exposure / 30) * 0.45);
-    const bright = `brightness(${expMult.toFixed(2)})`;
-    return filterPart ? `${filterPart} ${bright}` : bright;
+    const f = getFilterConfig();
+    const s = state.filterStrength / 100;
+    const parts = [];
+
+    if (s > 0 && f.id !== 'natural') {
+      // Scale CSS filter approximation smoothly with filterStrength (0..1)
+      if (f.id === 'bw') {
+        parts.push(`grayscale(${s.toFixed(2)})`, `contrast(${(1 + 0.12 * s).toFixed(2)})`, `brightness(${(1 + 0.02 * s).toFixed(2)})`);
+      } else if (f.id === 'kodak') {
+        parts.push(`contrast(${(1 + 0.05 * s).toFixed(2)})`, `saturate(${(1 + 0.12 * s).toFixed(2)})`, `sepia(${(0.14 * s).toFixed(2)})`, `brightness(${(1 + 0.02 * s).toFixed(2)})`);
+      } else if (f.id === 'fuji') {
+        parts.push(`contrast(${(1 + 0.05 * s).toFixed(2)})`, `saturate(${(1 + 0.08 * s).toFixed(2)})`, `hue-rotate(${(-6 * s).toFixed(1)}deg)`, `brightness(${(1 + 0.01 * s).toFixed(2)})`);
+      } else if (f.id === 'vintage70') {
+        parts.push(`sepia(${(0.28 * s).toFixed(2)})`, `contrast(${(1 - 0.05 * s).toFixed(2)})`, `brightness(${(1 + 0.03 * s).toFixed(2)})`, `saturate(${(1 - 0.10 * s).toFixed(2)})`);
+      } else if (f.id === 'dreamy') {
+        parts.push(`brightness(${(1 + 0.05 * s).toFixed(2)})`, `contrast(${(1 - 0.07 * s).toFixed(2)})`, `saturate(${(1 + 0.06 * s).toFixed(2)})`, `sepia(${(0.06 * s).toFixed(2)})`);
+      } else if (f.id === 'y2k') {
+        parts.push(`contrast(${(1 + 0.14 * s).toFixed(2)})`, `brightness(${(1 + 0.06 * s).toFixed(2)})`, `saturate(${(1 + 0.14 * s).toFixed(2)})`);
+      } else if (f.id === 'sepia') {
+        parts.push(`sepia(${(0.84 * s).toFixed(2)})`, `contrast(${(1 + 0.04 * s).toFixed(2)})`, `brightness(${(1 - 0.01 * s).toFixed(2)})`);
+      } else if (f.id === 'noir') {
+        parts.push(`grayscale(${s.toFixed(2)})`, `contrast(${(1 + 0.36 * s).toFixed(2)})`, `brightness(${(1 - 0.03 * s).toFixed(2)})`);
+      }
+    }
+
+    if (state.exposure !== 0) {
+      // Gentle soft-shoulder brightness approximation matching studio gamma curve better
+      const expMult = state.exposure > 0
+        ? 1 + (state.exposure / 45) * 0.34
+        : Math.pow(2, (state.exposure / 35) * 0.42);
+      parts.push(`brightness(${expMult.toFixed(2)})`);
+    }
+    if (state.contrast !== 0) {
+      parts.push(`contrast(${(1 + state.contrast / 100).toFixed(2)})`);
+    }
+    if (state.saturation !== 0) {
+      parts.push(`saturate(${Math.max(0, 1 + state.saturation / 60).toFixed(2)})`);
+    }
+    return parts.length ? parts.join(' ') : 'none';
   }
 
   function getFilteredSlotCanvas(slot, slotIndex, w, h, ignoreGrading = false) {
+    const adj = slot.adjust || {};
+    const adjKey = `${adj.zoom || 1}_${adj.panX || 0}_${adj.panY || 0}_${adj.rotation || 0}_${adj.flipX ? 1 : 0}`;
+    const toneKey = `${state.contrast}_${state.warmth}_${state.saturation}_${state.fade}_${state.partnerBalance}`;
     const cacheKey = ignoreGrading
-      ? `${slot.id}_${slotIndex}_${state.splitStyle}_${state.swapSides}_orig_${w}x${h}`
-      : `${slot.id}_${slotIndex}_${state.splitStyle}_${state.swapSides}_${state.filterId}_${state.filterStrength}_${state.exposure}_${w}x${h}`;
+      ? `${slot.id}_${slotIndex}_${adjKey}_${state.splitStyle}_${state.swapSides}_orig_${w}x${h}`
+      : `${slot.id}_${slotIndex}_${adjKey}_${state.splitStyle}_${state.swapSides}_${state.filterId}_${state.filterStrength}_${state.exposure}_${toneKey}_${w}x${h}`;
     if (state.filteredCache.has(cacheKey)) {
       return state.filteredCache.get(cacheKey);
     }
@@ -2469,13 +2824,19 @@
     if (!ignoreGrading) {
       const filterCfg = getFilterConfig();
       const strength = state.filterStrength / 100;
-      const needsGrade = (filterCfg.grade && strength > 0) || state.exposure !== 0;
+      const hasTone = state.contrast !== 0 || state.warmth !== 0 || state.saturation !== 0 || state.fade !== 0;
+      const needsGrade = (filterCfg.grade && strength > 0) || state.exposure !== 0 || hasTone;
 
       if (needsGrade) {
         const imgData = ctx.getImageData(0, 0, w, h);
         const data = imgData.data;
         const gradeFn = filterCfg.grade;
         const lut = state.exposure !== 0 ? getExposureLut(state.exposure) : null;
+        const contrastAmt = state.contrast / 100;
+        const warmthAmt = state.warmth * 0.55;
+        const satMult = 1 + state.saturation / 55;
+        const fadeLift = state.fade * 0.9;
+        const fadeScale = 1 - fadeLift / 340;
 
         for (let i = 0; i < data.length; i += 4) {
           let r = lut ? lut[data[i]] : data[i];
@@ -2489,6 +2850,33 @@
             b = clampByte(b + (nb - b) * strength);
           }
 
+          if (hasTone) {
+            if (contrastAmt !== 0) {
+              r = softSCurve(r, contrastAmt * 0.75);
+              g = softSCurve(g, contrastAmt * 0.75);
+              b = softSCurve(b, contrastAmt * 0.75);
+            }
+            if (warmthAmt !== 0) {
+              r += warmthAmt;
+              g += warmthAmt * 0.2;
+              b -= warmthAmt * 0.85;
+            }
+            if (state.saturation !== 0) {
+              const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+              r = luma + (r - luma) * satMult;
+              g = luma + (g - luma) * satMult;
+              b = luma + (b - luma) * satMult;
+            }
+            if (fadeLift > 0) {
+              r = r * fadeScale + fadeLift;
+              g = g * fadeScale + fadeLift * 0.96;
+              b = b * fadeScale + fadeLift * 1.04;
+            }
+            r = clampByte(r);
+            g = clampByte(g);
+            b = clampByte(b);
+          }
+
           data[i] = r;
           data[i + 1] = g;
           data[i + 2] = b;
@@ -2497,7 +2885,7 @@
       }
     }
 
-    if (state.filteredCache.size > 16) {
+    if (state.filteredCache.size > 24) {
       state.filteredCache.clear();
     }
     state.filteredCache.set(cacheKey, c);
@@ -2669,13 +3057,21 @@
 
     const grainPattern = !compareOrig && state.showGrain ? ctx.createPattern(getGrainTile(), 'repeat') : null;
     const retroDate = formatRetroDate();
+    const cornerRad = state.cornerStyle === 'rounded' ? 22 * s : 0;
 
     cfg.slots.forEach((rect, idx) => {
       const slot = state.slots[idx];
 
       ctx.save();
       ctx.fillStyle = colorCfg.isDark ? 'rgba(255,255,255,0.1)' : 'rgba(25,18,14,0.12)';
-      ctx.fillRect(rect.x - 3 * s, rect.y - 3 * s, rect.w + 6 * s, rect.h + 6 * s);
+      if (cornerRad > 0) {
+        roundRectPath(ctx, rect.x - 3 * s, rect.y - 3 * s, rect.w + 6 * s, rect.h + 6 * s, cornerRad + 3 * s);
+        ctx.fill();
+        roundRectPath(ctx, rect.x, rect.y, rect.w, rect.h, cornerRad);
+        ctx.clip();
+      } else {
+        ctx.fillRect(rect.x - 3 * s, rect.y - 3 * s, rect.w + 6 * s, rect.h + 6 * s);
+      }
 
       if (slot) {
         const filtered = getFilteredSlotCanvas(slot, idx, rect.w, rect.h, compareOrig);
@@ -2708,7 +3104,8 @@
         ctx.restore();
       }
 
-      if (state.showDateStamp && idx === cfg.slots.length - 1) {
+      const showStampHere = state.showDateStamp && (state.datePlacement === 'all' || idx === cfg.slots.length - 1);
+      if (showStampHere) {
         ctx.save();
         ctx.font = `700 ${22 * s}px "Space Mono", monospace`;
         ctx.textAlign = 'right';
@@ -2761,40 +3158,108 @@
     }
   }
 
-  // Draws normalized doodles (pen + destination-out eraser) onto a transparent layer
+  // Draws normalized doodles (marker, highlighter, neon, and destination-out eraser) onto a transparent layer
   function drawDoodlesOnCtx(ctx, strokes, width, height) {
     strokes.forEach((stroke) => {
       if (!stroke.points || stroke.points.length === 0) return;
-      const isEraser = stroke.tool === 'eraser';
-      const pxSize = Math.max(2, (stroke.sizeNorm || 0.014) * width * (isEraser ? 1.8 : 1));
+      const tool = stroke.tool || 'pen';
+      const isEraser = tool === 'eraser';
+      const isHighlighter = tool === 'highlighter';
+      const isNeon = tool === 'neon';
+      const mult = isEraser ? 1.8 : isHighlighter ? 2.2 : 1;
+      const pxSize = Math.max(2, (stroke.sizeNorm || 0.014) * width * mult);
+
+      const traceStrokePath = () => {
+        if (stroke.points.length === 1) {
+          ctx.beginPath();
+          ctx.arc(stroke.points[0].nx * width, stroke.points[0].ny * height, pxSize / 2, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(stroke.points[0].nx * width, stroke.points[0].ny * height);
+          for (let i = 1; i < stroke.points.length - 1; i++) {
+            const x1 = stroke.points[i].nx * width;
+            const y1 = stroke.points[i].ny * height;
+            const x2 = stroke.points[i + 1].nx * width;
+            const y2 = stroke.points[i + 1].ny * height;
+            ctx.quadraticCurveTo(x1, y1, (x1 + x2) / 2, (y1 + y2) / 2);
+          }
+          const last = stroke.points[stroke.points.length - 1];
+          ctx.lineTo(last.nx * width, last.ny * height);
+          ctx.stroke();
+        }
+      };
+
       ctx.save();
       ctx.globalCompositeOperation = isEraser ? 'destination-out' : 'source-over';
-      ctx.strokeStyle = isEraser ? 'rgba(0,0,0,1)' : stroke.color;
-      ctx.fillStyle = isEraser ? 'rgba(0,0,0,1)' : stroke.color;
-      ctx.lineWidth = pxSize;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
-      if (stroke.points.length === 1) {
-        ctx.beginPath();
-        ctx.arc(stroke.points[0].nx * width, stroke.points[0].ny * height, pxSize / 2, 0, Math.PI * 2);
-        ctx.fill();
+      if (isNeon) {
+        ctx.strokeStyle = stroke.color;
+        ctx.fillStyle = stroke.color;
+        ctx.shadowColor = stroke.color;
+        ctx.shadowBlur = Math.max(12, pxSize * 1.4);
+        ctx.lineWidth = pxSize * 1.15;
+        traceStrokePath();
+        // Crisp bright inner core
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.lineWidth = Math.max(2, pxSize * 0.42);
+        traceStrokePath();
       } else {
-        ctx.beginPath();
-        ctx.moveTo(stroke.points[0].nx * width, stroke.points[0].ny * height);
-        for (let i = 1; i < stroke.points.length - 1; i++) {
-          const x1 = stroke.points[i].nx * width;
-          const y1 = stroke.points[i].ny * height;
-          const x2 = stroke.points[i + 1].nx * width;
-          const y2 = stroke.points[i + 1].ny * height;
-          ctx.quadraticCurveTo(x1, y1, (x1 + x2) / 2, (y1 + y2) / 2);
-        }
-        const last = stroke.points[stroke.points.length - 1];
-        ctx.lineTo(last.nx * width, last.ny * height);
-        ctx.stroke();
+        ctx.globalAlpha = isHighlighter ? 0.42 : 1;
+        ctx.strokeStyle = isEraser ? 'rgba(0,0,0,1)' : stroke.color;
+        ctx.fillStyle = isEraser ? 'rgba(0,0,0,1)' : stroke.color;
+        ctx.lineWidth = pxSize;
+        traceStrokePath();
       }
       ctx.restore();
     });
+  }
+
+  function ensureStickerImageLoaded(dataUrl) {
+    if (!dataUrl) return null;
+    if (state.stickerImageCache.has(dataUrl)) return state.stickerImageCache.get(dataUrl);
+    const img = new Image();
+    img.onload = () => {
+      scheduleStudioRender();
+    };
+    img.src = dataUrl;
+    state.stickerImageCache.set(dataUrl, img);
+    return img;
+  }
+
+  function getFreeTextFontCss(fontId) {
+    if (fontId === 'serif') return 'italic 700 34px "Fraunces", Georgia, serif';
+    if (fontId === 'handwritten') return '700 44px "Caveat", cursive';
+    if (fontId === 'stamp') return '700 30px "DM Sans", sans-serif';
+    return '700 28px "Space Mono", "Courier New", monospace';
+  }
+
+  function measureFreeTextSize(text, fontId = 'typewriter') {
+    const ctx = getMeasureCtx();
+    ctx.font = getFreeTextFontCss(fontId);
+    const disp = fontId === 'stamp' ? text.toUpperCase() : text;
+    const w = Math.max(60, Math.ceil(ctx.measureText(disp).width + 20));
+    const h = fontId === 'handwritten' ? 52 : 42;
+    return { w, h };
+  }
+
+  function drawFreeTextOverlay(ctx, text, fontId, styleCfg) {
+    ctx.save();
+    ctx.font = getFreeTextFontCss(fontId);
+    const disp = fontId === 'stamp' ? text.toUpperCase() : text;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = styleCfg.border === styleCfg.bg ? '#122116' : styleCfg.border;
+    ctx.strokeText(disp, 0, 0);
+    ctx.fillStyle = styleCfg.bg;
+    ctx.fillText(disp, 0, 0);
+    ctx.restore();
   }
 
   function getStickerWorldPos(sticker, cfg = getLayoutConfig()) {
@@ -2814,9 +3279,20 @@
     ctx.rotate(sticker.rotation);
     ctx.scale(sx, sy);
 
-    if (sticker.customText) {
+    if (sticker.imageDataUrl) {
+      const img = ensureStickerImageLoaded(sticker.imageDataUrl);
+      if (img && img.complete && img.naturalWidth) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, -sticker.w / 2, -sticker.h / 2, sticker.w, sticker.h);
+      }
+    } else if (sticker.customText) {
       const styleCfg = STAMP_STYLES.find((st) => st.id === sticker.stampStyle) || STAMP_STYLES[0];
-      drawStampBadge(ctx, sticker.customText, styleCfg.border, styleCfg.bg, styleCfg.text);
+      if (sticker.textMode === 'free') {
+        drawFreeTextOverlay(ctx, sticker.customText, sticker.stampFont || 'typewriter', styleCfg);
+      } else {
+        drawStampBadge(ctx, sticker.customText, styleCfg.border, styleCfg.bg, styleCfg.text);
+      }
     } else {
       const def = STICKER_PACK.find((s) => s.id === sticker.packId);
       if (def) def.draw(ctx);
@@ -3273,9 +3749,10 @@
       state.stagePanOp = null;
       state.dragOp = null;
 
-      if (!state.doodleMode && state.activeStudioTab === 'stickers') {
+      // Allow 2-finger sticker pinch from any non-doodle tab if a sticker is selected or tapped
+      if (!state.doodleMode) {
         let target = state.stickers.find((s) => s.id === state.selectedStickerId);
-        if (!target) {
+        if (!target && state.activeStudioTab === 'stickers') {
           const pts = Array.from(state.activePointers.values());
           for (let i = state.stickers.length - 1; i >= 0; i--) {
             if (pointHitsSticker(pts[0], state.stickers[i]) || pointHitsSticker(pts[1], state.stickers[i])) {
@@ -3315,6 +3792,20 @@
     }
 
     const onCanvas = isClientPointOnStripCanvas(ev.clientX, ev.clientY);
+    const wantsPan = state.spacePanActive || ev.button === 1 || (state.doodleMode && state.doodleTool === 'pan');
+
+    if (wantsPan) {
+      if (state.studioZoomCurrent > 1.01) {
+        state.stagePanOp = {
+          startX: ev.clientX,
+          startY: ev.clientY,
+          origPanX: state.studioPanXCurrent,
+          origPanY: state.studioPanYCurrent,
+          moved: false
+        };
+      }
+      return;
+    }
 
     if (state.doodleMode) {
       if (onCanvas) {
@@ -3339,42 +3830,42 @@
       return;
     }
 
-    if (onCanvas) {
-      const ratio = getCanvasDisplayRatio();
-      const canvasRect = dom.stripCanvas.getBoundingClientRect();
+    const ratio = getCanvasDisplayRatio();
+    const canvasRect = dom.stripCanvas.getBoundingClientRect();
 
-      // 1) Check selected sticker handles first (capped so handles never swallow small stickers on mobile)
-      if (state.selectedStickerId) {
-        const sel = state.stickers.find((s) => s.id === state.selectedStickerId);
-        if (sel) {
-          const { hw, hh } = getStickerBounds(sel);
-          const pos = getStickerWorldPos(sel, cfg);
-          const safeHit = Math.max(22, Math.min(Math.round(18 * ratio), Math.min(hw, hh) * 0.48));
-          const delPos = getStickerHandleWorldPos(sel, hw, -hh, cfg);
-          const distToDel = Math.hypot(pt.x - delPos.x, pt.y - delPos.y);
-          const distToCenter = Math.hypot(pt.x - pos.x, pt.y - pos.y);
-          if (distToDel <= safeHit && (canvasRect.width >= 150 || distToDel < distToCenter)) {
-            deleteSticker(sel.id);
-            return;
-          }
-          const transPos = getStickerHandleWorldPos(sel, hw, hh, cfg);
-          const distToTrans = Math.hypot(pt.x - transPos.x, pt.y - transPos.y);
-          if (distToTrans <= safeHit + 5 && (canvasRect.width >= 150 || distToTrans < distToCenter)) {
-            state.dragOp = {
-              type: 'transform',
-              sticker: sel,
-              snapshotBefore: cloneStickersSnapshot(),
-              moved: false,
-              origScale: sel.scale,
-              origRot: sel.rotation,
-              startDist: Math.max(12, Math.hypot(pt.x - pos.x, pt.y - pos.y)),
-              startAngle: Math.atan2(pt.y - pos.y, pt.x - pos.x)
-            };
-            return;
-          }
+    // 1) Check selected sticker handles FIRST (even if handle extends slightly past strip border!)
+    if (state.selectedStickerId) {
+      const sel = state.stickers.find((s) => s.id === state.selectedStickerId);
+      if (sel) {
+        const { hw, hh } = getStickerBounds(sel);
+        const pos = getStickerWorldPos(sel, cfg);
+        const safeHit = Math.max(22, Math.min(Math.round(18 * ratio), Math.min(hw, hh) * 0.48));
+        const delPos = getStickerHandleWorldPos(sel, hw, -hh, cfg);
+        const distToDel = Math.hypot(pt.x - delPos.x, pt.y - delPos.y);
+        const distToCenter = Math.hypot(pt.x - pos.x, pt.y - pos.y);
+        if (distToDel <= safeHit && (canvasRect.width >= 150 || distToDel < distToCenter)) {
+          deleteSticker(sel.id);
+          return;
+        }
+        const transPos = getStickerHandleWorldPos(sel, hw, hh, cfg);
+        const distToTrans = Math.hypot(pt.x - transPos.x, pt.y - transPos.y);
+        if (distToTrans <= safeHit + 5 && (canvasRect.width >= 150 || distToTrans < distToCenter)) {
+          state.dragOp = {
+            type: 'transform',
+            sticker: sel,
+            snapshotBefore: cloneStickersSnapshot(),
+            moved: false,
+            origScale: sel.scale,
+            origRot: sel.rotation,
+            startDist: Math.max(12, Math.hypot(pt.x - pos.x, pt.y - pos.y)),
+            startAngle: Math.atan2(pt.y - pos.y, pt.x - pos.x)
+          };
+          return;
         }
       }
+    }
 
+    if (onCanvas) {
       // 2) Hit-test stickers from top to bottom
       for (let i = state.stickers.length - 1; i >= 0; i--) {
         const st = state.stickers[i];
@@ -3382,6 +3873,9 @@
           const snapshotBefore = cloneStickersSnapshot();
           state.selectedStickerId = st.id;
           bringStickerToFront(st.id, false);
+          if (state.activeStudioTab !== 'stickers') {
+            setActiveStudioTab('stickers');
+          }
           const pos = getStickerWorldPos(st, cfg);
           state.dragOp = {
             type: 'move',
@@ -3568,14 +4062,25 @@
     }
   }
 
-  function addStickerToStrip(packId, customText = null) {
+  function addStickerToStrip(packId, customText = null, imageDataUrl = null, customDims = null) {
     let w = 120;
     let h = 46;
-    if (!customText) {
+    const textMode = customText ? state.textOverlayMode : 'stamp';
+    const stampFont = state.stampFont || 'typewriter';
+
+    if (imageDataUrl && customDims) {
+      w = customDims.w;
+      h = customDims.h;
+      ensureStickerImageLoaded(imageDataUrl);
+    } else if (!customText) {
       const def = STICKER_PACK.find((s) => s.id === packId);
       if (!def) return;
       w = def.w;
       h = def.h;
+    } else if (textMode === 'free') {
+      const dims = measureFreeTextSize(customText, stampFont);
+      w = dims.w;
+      h = dims.h;
     } else {
       const dims = measureCustomStampSize(customText);
       w = dims.w;
@@ -3587,14 +4092,17 @@
       id: uid(),
       packId,
       customText,
+      textMode,
+      stampFont,
       stampStyle: state.activeStampStyle,
+      imageDataUrl: imageDataUrl || null,
       flipped: false,
       w,
       h,
       nx: 0.5 + (Math.random() - 0.5) * 0.14,
       ny: 0.45 + (Math.random() - 0.5) * 0.14,
-      scale: 1.15,
-      rotation: (Math.random() - 0.5) * 0.22
+      scale: imageDataUrl ? 1.0 : 1.15,
+      rotation: imageDataUrl ? 0 : (Math.random() - 0.5) * 0.22
     };
 
     setDoodleMode(false);
@@ -3602,6 +4110,36 @@
     state.selectedStickerId = st.id;
     markStripChanged();
     renderStudioCanvas();
+  }
+
+  async function handleCustomStickerImageFile(file) {
+    if (!file || !file.type.startsWith('image/')) {
+      showToast('select a valid image file');
+      return;
+    }
+    try {
+      const c = await loadImageFileToCanvas(file);
+      const maxDim = 360;
+      const scale = Math.min(1, maxDim / Math.max(c.width, c.height));
+      const rw = Math.max(24, Math.round(c.width * scale));
+      const rh = Math.max(24, Math.round(c.height * scale));
+      const out = document.createElement('canvas');
+      out.width = rw;
+      out.height = rh;
+      const octx = out.getContext('2d');
+      octx.imageSmoothingEnabled = true;
+      octx.imageSmoothingQuality = 'high';
+      octx.drawImage(c, 0, 0, rw, rh);
+      const dataUrl = out.toDataURL('image/png');
+      const dispScale = 120 / Math.max(rw, rh);
+      addStickerToStrip('custom-img', null, dataUrl, {
+        w: Math.max(40, Math.round(rw * dispScale)),
+        h: Math.max(40, Math.round(rh * dispScale))
+      });
+      showToast('custom image sticker added');
+    } catch (_) {
+      showToast('could not load sticker image');
+    }
   }
 
   function bringStickerToFront(id, recordHistory = true) {
@@ -3666,8 +4204,16 @@
       if (dom.stickerScaleValue) dom.stickerScaleValue.textContent = `${pct}%`;
       if (dom.stickerRotateSlider) dom.stickerRotateSlider.value = String(normDeg);
       if (dom.stickerRotateValue) dom.stickerRotateValue.textContent = `${normDeg}°`;
+      if (dom.editSelectedTextWrap && dom.editSelectedTextInput) {
+        const isText = Boolean(sel.customText);
+        dom.editSelectedTextWrap.classList.toggle('is-hidden', !isText);
+        if (isText && document.activeElement !== dom.editSelectedTextInput) {
+          dom.editSelectedTextInput.value = sel.customText;
+        }
+      }
     } else {
       dom.selectedStickerBar.classList.add('is-hidden');
+      if (dom.editSelectedTextWrap) dom.editSelectedTextWrap.classList.add('is-hidden');
     }
   }
 
@@ -3691,14 +4237,20 @@
   function setDoodleMode(enabled) {
     state.doodleMode = Boolean(enabled);
     if (dom.stripCanvas) {
-      dom.stripCanvas.classList.toggle('is-drawing', state.doodleMode);
+      const isPan = state.doodleMode && (state.doodleTool === 'pan' || state.spacePanActive);
+      dom.stripCanvas.classList.toggle('is-drawing', state.doodleMode && !isPan);
+      dom.stripCanvas.classList.toggle('is-panning', isPan || state.spacePanActive);
     }
     if (dom.canvasHint) {
       if (state.doodleMode) {
         state.selectedStickerId = null;
-        dom.canvasHint.textContent = state.doodleTool === 'eraser'
-          ? 'eraser active — 1 finger erases doodles · 2 fingers zoom & pan'
-          : 'marker active — 1 finger draws · 2 fingers zoom & pan';
+        if (state.doodleTool === 'pan') {
+          dom.canvasHint.textContent = 'pan mode — drag zoomed strip · switch back to marker to draw';
+        } else if (state.doodleTool === 'eraser') {
+          dom.canvasHint.textContent = 'eraser active — 1 finger erases · 2 fingers or space+drag pans';
+        } else {
+          dom.canvasHint.textContent = `${state.doodleTool === 'pen' ? 'marker' : state.doodleTool} active — 1 finger draws · 2 fingers or space+drag pans`;
+        }
       } else {
         dom.canvasHint.textContent = 'tap stickers to edit · pinch stage to zoom & pan';
       }
@@ -3709,7 +4261,8 @@
   }
 
   function setDoodleTool(tool) {
-    state.doodleTool = tool === 'eraser' ? 'eraser' : 'pen';
+    const valid = ['pen', 'highlighter', 'neon', 'eraser', 'pan'].includes(tool) ? tool : 'pen';
+    state.doodleTool = valid;
     if (dom.doodleToolSelector) {
       dom.doodleToolSelector.querySelectorAll('[data-doodle-tool]').forEach((b) => {
         b.classList.toggle('is-active', b.dataset.doodleTool === state.doodleTool);
@@ -3724,7 +4277,9 @@
     const d = Math.max(4, Math.min(22, Math.round(state.brushSize * 0.85)));
     dom.brushSizePreview.style.width = `${d}px`;
     dom.brushSizePreview.style.height = `${d}px`;
-    dom.brushSizePreview.style.background = state.doodleTool === 'eraser' ? 'transparent' : state.doodleColor;
+    dom.brushSizePreview.style.background = (state.doodleTool === 'eraser' || state.doodleTool === 'pan') ? 'transparent' : state.doodleColor;
+    dom.brushSizePreview.style.opacity = state.doodleTool === 'highlighter' ? '0.5' : '1';
+    dom.brushSizePreview.style.boxShadow = state.doodleTool === 'neon' ? `0 0 8px ${state.doodleColor}` : 'none';
   }
 
   function updateDoodleHistoryButtons() {
@@ -3829,15 +4384,121 @@
     return `snapmatic-${stamp}.png`;
   }
 
-  async function downloadCurrentStrip() {
+  async function downloadCurrentStrip(format = 'png') {
     closeAllPopovers();
+    const isJpg = format === 'jpg';
     const canvas = createExportCanvas();
-    const blob = await canvasToBlob(canvas, 'image/png');
+    const blob = await canvasToBlob(canvas, isJpg ? 'image/jpeg' : 'image/png', isJpg ? 0.92 : 0.96);
     if (!blob) return;
-    triggerDownloadBlob(blob, makeStripFilename());
+    const filename = isJpg ? makeStripFilename().replace('.png', '.jpg') : makeStripFilename();
+    triggerDownloadBlob(blob, filename);
     state.hasExportedCurrentRoll = true;
     await saveCanvasToLocalGallery(canvas, false, false);
-    showToast('downloaded full-res hd png & saved locally');
+    showToast(isJpg ? 'downloaded light jpg & saved locally' : 'downloaded full-res hd png & saved locally');
+  }
+
+  async function exportStoryCard9x16() {
+    closeAllPopovers();
+    const stripCanvas = createExportCanvas();
+    const W = 1080;
+    const H = 1920;
+    const card = document.createElement('canvas');
+    card.width = W;
+    card.height = H;
+    const ctx = card.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    const colorCfg = getFrameColorConfig();
+    ctx.fillStyle = colorCfg.id === 'kyoto' ? '#185A26' : '#288A3C';
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle tactile grain on backdrop
+    const gp = ctx.createPattern(getGrainTile(), 'repeat');
+    if (gp) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'soft-light';
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = gp;
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
+
+    const padX = 96;
+    const padY = 128;
+    const scale = Math.min((W - padX * 2) / stripCanvas.width, (H - padY * 2) / stripCanvas.height);
+    const drawW = Math.round(stripCanvas.width * scale);
+    const drawH = Math.round(stripCanvas.height * scale);
+    const dx = Math.round((W - drawW) / 2);
+    const dy = Math.round((H - drawH) / 2);
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(10, 42, 18, 0.44)';
+    ctx.shadowBlur = 48;
+    ctx.shadowOffsetY = 20;
+    ctx.drawImage(stripCanvas, dx, dy, drawW, drawH);
+    ctx.restore();
+
+    const blob = await canvasToBlob(card, 'image/png');
+    if (!blob) return;
+    triggerDownloadBlob(blob, makeStripFilename().replace('.png', '-story.png'));
+    state.hasExportedCurrentRoll = true;
+    showToast('downloaded 9:16 story card png');
+  }
+
+  async function exportIndividualPhotos() {
+    closeAllPopovers();
+    const cfg = getLayoutConfig();
+    const baseName = makeStripFilename().replace('.png', '');
+    let saved = 0;
+
+    for (let i = 0; i < cfg.count; i++) {
+      const slot = state.slots[i];
+      if (!slot) continue;
+      const rect = cfg.slots[i];
+      const fc = getFilteredSlotCanvas(slot, i, rect.w, rect.h, false);
+      const out = document.createElement('canvas');
+      out.width = rect.w;
+      out.height = rect.h;
+      const ctx = out.getContext('2d');
+      ctx.drawImage(fc, 0, 0);
+
+      if (state.showVignette) {
+        const grad = ctx.createRadialGradient(rect.w / 2, rect.h / 2, Math.min(rect.w, rect.h) * 0.38, rect.w / 2, rect.h / 2, Math.max(rect.w, rect.h) * 0.78);
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(1, 'rgba(12,6,4,0.28)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, rect.w, rect.h);
+      }
+      if (state.showLightLeaks) {
+        drawLightLeakOnRect(ctx, 0, 0, rect.w, rect.h, i);
+      }
+      if (state.showGrain) {
+        const gp = ctx.createPattern(getGrainTile(), 'repeat');
+        if (gp) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'soft-light';
+          ctx.globalAlpha = 0.36;
+          ctx.fillStyle = gp;
+          ctx.fillRect(0, 0, rect.w, rect.h);
+          ctx.restore();
+        }
+      }
+
+      const blob = await canvasToBlob(out, 'image/png');
+      if (blob) {
+        triggerDownloadBlob(blob, `${baseName}-frame-${i + 1}.png`);
+        saved++;
+        await sleep(160);
+      }
+    }
+
+    if (saved > 0) {
+      state.hasExportedCurrentRoll = true;
+      showToast(`downloaded ${saved} individual photo${saved > 1 ? 's' : ''}`);
+    } else {
+      showToast('no captured frames to export');
+    }
   }
 
   async function shareCurrentStrip() {
@@ -3934,777 +4595,6 @@
     showToast('downloaded 4×6 dual-strip print sheet');
   }
 
-  /* ==================== HD 720x1280 FLIPBOOK & ADAPTIVE MEDIAN-CUT GIF89a ==================== */
-  const BAYER_4X4 = [
-    [0, 8, 2, 10],
-    [12, 4, 14, 6],
-    [3, 11, 1, 9],
-    [15, 7, 13, 5]
-  ];
-
-  function buildFlipbookFrames() {
-    const cfg = getLayoutConfig();
-    const activeSlots = [];
-    for (let i = 0; i < cfg.count; i++) {
-      if (state.slots[i]) activeSlots.push({ slot: state.slots[i], idx: i });
-    }
-    if (!activeSlots.length) return { frames: [], photoRect: null };
-
-    // Crisp 720x1280 HD 9:16 Stories canvas
-    const W = 720;
-    const H = 1280;
-    const colorCfg = getFrameColorConfig();
-    const cardX = 52;
-    const cardY = 104;
-    const cardW = W - 104;
-    const cardH = H - 208;
-    const photoPad = 36;
-    const photoW = cardW - photoPad * 2;
-    const photoH = Math.round(photoW * 1.18);
-    const photoX = cardX + photoPad;
-    const photoY = cardY + photoPad;
-
-    const backdropColor = colorCfg.id === 'kyoto' ? '#185A26' : '#288A3C';
-    const retroDate = formatRetroDate();
-    const fontCfg = CAPTION_FONTS[state.captionFont] || CAPTION_FONTS.typewriter;
-    const cap = (state.caption || '').trim();
-
-    // Prepare doodle layer once at strip resolution so per-slot crops work cleanly (including eraser!)
-    let stripDoodleCanvas = null;
-    if (state.doodles.length) {
-      stripDoodleCanvas = document.createElement('canvas');
-      stripDoodleCanvas.width = cfg.width;
-      stripDoodleCanvas.height = cfg.height;
-      drawDoodlesOnCtx(stripDoodleCanvas.getContext('2d'), state.doodles, cfg.width, cfg.height);
-    }
-
-    const frames = activeSlots.map(({ slot, idx }) => {
-      const slotRect = cfg.slots[idx] || cfg.slots[0];
-      const fc = getFilteredSlotCanvas(slot, idx, photoW, photoH, false);
-      const frameBuf = document.createElement('canvas');
-      frameBuf.width = W;
-      frameBuf.height = H;
-      const fctx = frameBuf.getContext('2d', { willReadFrequently: true });
-      fctx.imageSmoothingEnabled = true;
-      fctx.imageSmoothingQuality = 'high';
-
-      fctx.fillStyle = backdropColor;
-      fctx.fillRect(0, 0, W, H);
-
-      // Paper card with crisp shadow
-      fctx.save();
-      fctx.shadowColor = 'rgba(10, 42, 18, 0.36)';
-      fctx.shadowBlur = 32;
-      fctx.shadowOffsetY = 14;
-      fctx.fillStyle = colorCfg.bg;
-      fctx.fillRect(cardX, cardY, cardW, cardH);
-      fctx.restore();
-
-      // Card pattern
-      fctx.save();
-      fctx.beginPath();
-      fctx.rect(cardX, cardY, cardW, cardH);
-      fctx.clip();
-      if (state.framePatternId === 'polka') {
-        fctx.fillStyle = colorCfg.polkaColor || colorCfg.alt;
-        for (let py = cardY + 18; py < cardY + cardH; py += 40) {
-          const off = (Math.floor((py - cardY) / 40) % 2) * 20;
-          for (let px = cardX + 18 + off; px < cardX + cardW; px += 40) {
-            fctx.beginPath();
-            fctx.arc(px, py, 7, 0, Math.PI * 2);
-            fctx.fill();
-          }
-        }
-      } else if (state.framePatternId === 'checker') {
-        const tile = 28;
-        fctx.fillStyle = colorCfg.alt;
-        for (let py = cardY; py < cardY + cardH; py += tile) {
-          for (let px = cardX; px < cardX + cardW; px += tile) {
-            if ((Math.floor((px - cardX) / tile) + Math.floor((py - cardY) / tile)) % 2 === 0) {
-              fctx.fillRect(px, py, tile, tile);
-            }
-          }
-        }
-      } else if (state.framePatternId === 'stripes') {
-        fctx.strokeStyle = colorCfg.alt;
-        fctx.lineWidth = 14;
-        for (let i = -cardH; i < cardW + cardH; i += 38) {
-          fctx.beginPath();
-          fctx.moveTo(cardX + i, cardY);
-          fctx.lineTo(cardX + i + cardH, cardY + cardH);
-          fctx.stroke();
-        }
-      } else if (state.framePatternId === 'sprockets') {
-        fctx.fillStyle = colorCfg.isDark ? 'rgba(250,248,242,0.82)' : 'rgba(18,33,22,0.82)';
-        for (let py = cardY + 22; py < cardY + cardH - 28; py += 46) {
-          roundRectPath(fctx, cardX + 10, py, 14, 24, 5);
-          fctx.fill();
-          roundRectPath(fctx, cardX + cardW - 24, py, 14, 24, 5);
-          fctx.fill();
-        }
-      } else if (state.framePatternId === 'curtain') {
-        fctx.strokeStyle = colorCfg.accent;
-        fctx.lineWidth = 4;
-        fctx.strokeRect(cardX + 14, cardY + 14, cardW - 28, cardH - 28);
-      }
-      fctx.restore();
-
-      // Photo frame
-      fctx.drawImage(fc, photoX, photoY, photoW, photoH);
-
-      if (state.showVignette) {
-        const vg = fctx.createRadialGradient(
-          photoX + photoW / 2, photoY + photoH / 2, photoW * 0.36,
-          photoX + photoW / 2, photoY + photoH / 2, photoH * 0.78
-        );
-        vg.addColorStop(0, 'rgba(0,0,0,0)');
-        vg.addColorStop(1, 'rgba(12,6,4,0.28)');
-        fctx.fillStyle = vg;
-        fctx.fillRect(photoX, photoY, photoW, photoH);
-      }
-
-      if (state.showLightLeaks) {
-        drawLightLeakOnRect(fctx, photoX, photoY, photoW, photoH, idx);
-      }
-
-      if (state.showGrain) {
-        const gp = fctx.createPattern(getGrainTile(), 'repeat');
-        if (gp) {
-          fctx.save();
-          fctx.globalCompositeOperation = 'soft-light';
-          fctx.globalAlpha = 0.34;
-          fctx.fillStyle = gp;
-          fctx.fillRect(photoX, photoY, photoW, photoH);
-          fctx.restore();
-        }
-      }
-
-      // Project ONLY doodles & stickers that belong to THIS slot onto its photo area
-      if (stripDoodleCanvas) {
-        fctx.save();
-        fctx.beginPath();
-        fctx.rect(photoX, photoY, photoW, photoH);
-        fctx.clip();
-        fctx.drawImage(stripDoodleCanvas, slotRect.x, slotRect.y, slotRect.w, slotRect.h, photoX, photoY, photoW, photoH);
-        fctx.restore();
-      }
-
-      if (state.stickers.length) {
-        const padMargin = slotRect.w * 0.14;
-        const relScale = Math.min(photoW / slotRect.w, photoH / slotRect.h);
-        fctx.save();
-        fctx.beginPath();
-        fctx.rect(cardX, cardY, cardW, cardH);
-        fctx.clip();
-        state.stickers.forEach((st) => {
-          const sx = st.nx * cfg.width;
-          const sy = st.ny * cfg.height;
-          if (
-            sx >= slotRect.x - padMargin &&
-            sx <= slotRect.x + slotRect.w + padMargin &&
-            sy >= slotRect.y - padMargin &&
-            sy <= slotRect.y + slotRect.h + padMargin
-          ) {
-            const fx = photoX + ((sx - slotRect.x) / slotRect.w) * photoW;
-            const fy = photoY + ((sy - slotRect.y) / slotRect.h) * photoH;
-            fctx.save();
-            fctx.translate(fx, fy);
-            fctx.rotate(st.rotation);
-            fctx.scale(DESIGN_SCALE * st.scale * relScale * (st.flipped ? -1 : 1), DESIGN_SCALE * st.scale * relScale);
-            if (st.customText) {
-              const styleCfg = STAMP_STYLES.find((sp) => sp.id === st.stampStyle) || STAMP_STYLES[0];
-              drawStampBadge(fctx, st.customText, styleCfg.border, styleCfg.bg, styleCfg.text);
-            } else {
-              const def = STICKER_PACK.find((p) => p.id === st.packId);
-              if (def) def.draw(fctx);
-            }
-            fctx.restore();
-          }
-        });
-        fctx.restore();
-      }
-
-      if (state.showDateStamp) {
-        fctx.save();
-        fctx.font = '700 24px "Space Mono", monospace';
-        fctx.textAlign = 'right';
-        fctx.textBaseline = 'bottom';
-        fctx.shadowColor = 'rgba(255, 118, 24, 0.85)';
-        fctx.shadowBlur = 12;
-        fctx.fillStyle = '#FF8B38';
-        fctx.fillText(retroDate, photoX + photoW - 18, photoY + photoH - 16);
-        fctx.restore();
-      }
-
-      // Caption chin
-      const chinY = photoY + photoH;
-      const chinH = cardY + cardH - chinY;
-      fctx.save();
-      fctx.fillStyle = colorCfg.ink;
-      fctx.textAlign = 'center';
-      fctx.textBaseline = 'middle';
-      if (cap) {
-        fctx.font = fontCfg.css.replace(/\d+px/, (m) => `${Math.max(24, Math.round(parseInt(m, 10) * 0.54))}px`);
-        fillTextWithSpacing(
-          fctx,
-          fontCfg.uppercase ? cap.toUpperCase() : cap,
-          W / 2,
-          chinY + chinH * (state.showHallmark ? 0.42 : 0.50),
-          Math.round((fontCfg.letterSpacing || 0) * 0.5),
-          cardW - 64
-        );
-      }
-      if (state.showHallmark) {
-        fctx.globalAlpha = 0.62;
-        fctx.font = '700 17px "Space Mono", monospace';
-        fctx.fillText(`0${idx + 1} / 0${activeSlots.length} · SNAPMATIC`, W / 2, chinY + chinH * 0.74);
-      }
-      fctx.restore();
-
-      return frameBuf;
-    });
-
-    return { frames, photoRect: { x: photoX, y: photoY, w: photoW, h: photoH } };
-  }
-
-  function startFlipbookPreviewLoop() {
-    stopFlipbookPreviewLoop();
-    const fb = state.flipbook;
-    if (!fb.frames.length || !dom.flipbookPreviewCanvas) return;
-
-    const canvas = dom.flipbookPreviewCanvas;
-    canvas.width = fb.frames[0].width;
-    canvas.height = fb.frames[0].height;
-    const ctx = canvas.getContext('2d');
-    fb.startTime = performance.now();
-
-    function tick(now) {
-      if (!fb.open) return;
-      const elapsed = now - fb.startTime;
-      const step = fb.speedMs;
-      const idx = Math.floor(elapsed / step) % fb.frames.length;
-      const inFrame = elapsed % step;
-
-      ctx.drawImage(fb.frames[idx], 0, 0);
-
-      if (fb.frames.length > 1 && inFrame > step - 45 && fb.photoRect) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
-        ctx.fillRect(fb.photoRect.x, fb.photoRect.y, fb.photoRect.w, fb.photoRect.h);
-      }
-
-      fb.rafId = requestAnimationFrame(tick);
-    }
-
-    fb.rafId = requestAnimationFrame(tick);
-  }
-
-  function stopFlipbookPreviewLoop() {
-    if (state.flipbook.rafId !== null) {
-      cancelAnimationFrame(state.flipbook.rafId);
-      state.flipbook.rafId = null;
-    }
-  }
-
-  function setFlipbookSpeedControlsDisabled(disabled) {
-    if (!dom.flipbookSpeedSelector) return;
-    dom.flipbookSpeedSelector.querySelectorAll('[data-speed]').forEach((b) => {
-      b.disabled = Boolean(disabled);
-    });
-  }
-
-  function openFlipbookModal() {
-    closeAllPopovers();
-    const { frames, photoRect } = buildFlipbookFrames();
-    if (!frames.length) {
-      showToast('capture at least 1 photo first');
-      return;
-    }
-
-    state.flipbook.open = true;
-    state.flipbook.frames = frames;
-    state.flipbook.photoRect = photoRect;
-    state.flipbook.videoBlob = null;
-    state.flipbook.recording = false;
-    state.flipbook.activeRecorder = null;
-
-    if (dom.flipbookSingleFrameNote) {
-      dom.flipbookSingleFrameNote.classList.toggle('is-hidden', frames.length > 1);
-    }
-    setFlipbookSpeedControlsDisabled(false);
-    dom.flipbookVideoReadyBtn.classList.add('is-hidden');
-    dom.flipbookSaveGifBtn.disabled = false;
-    dom.flipbookSaveVideoBtn.disabled = false;
-    dom.flipbookSaveVideoBtn.textContent = 'record video';
-    dom.flipbookStatus.textContent = 'ready — hd 720p · gif works everywhere · video fits ig stories';
-
-    dom.flipbookModal.classList.remove('is-hidden');
-    updateBodyScrollLock();
-    startFlipbookPreviewLoop();
-  }
-
-  function closeFlipbookModal() {
-    state.flipbook.open = false;
-    if (state.flipbook.activeRecorder && state.flipbook.activeRecorder.state !== 'inactive') {
-      try { state.flipbook.activeRecorder.stop(); } catch (_) {}
-    }
-    state.flipbook.activeRecorder = null;
-    stopFlipbookPreviewLoop();
-    if (dom.flipbookModal) dom.flipbookModal.classList.add('is-hidden');
-    updateBodyScrollLock();
-  }
-
-  /* ---- Pure-JS Spec-Compliant GIF89a with Adaptive 256-Color Median-Cut Palette ---- */
-  function buildAdaptiveGifPalette(frameCanvases) {
-    const hist = new Int32Array(32768);
-    for (let f = 0; f < frameCanvases.length; f++) {
-      const c = frameCanvases[f];
-      const w = c.width;
-      const h = c.height;
-      const rgba = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
-      // Stride 2x2 keeps histogram fast while capturing every color region including stickers/text
-      for (let y = 0; y < h; y += 2) {
-        const row = y * w * 4;
-        for (let x = 0; x < w; x += 2) {
-          const i = row + x * 4;
-          const key = ((rgba[i] >> 3) << 10) | ((rgba[i + 1] >> 3) << 5) | (rgba[i + 2] >> 3);
-          hist[key]++;
-        }
-      }
-    }
-
-    const entries = [];
-    for (let k = 0; k < 32768; k++) {
-      const count = hist[k];
-      if (count > 0) {
-        entries.push({
-          r: ((k >> 10) & 31) * 8 + 4,
-          g: ((k >> 5) & 31) * 8 + 4,
-          b: (k & 31) * 8 + 4,
-          count
-        });
-      }
-    }
-
-    function makeBox(items) {
-      let rMin = 255, rMax = 0, gMin = 255, gMax = 0, bMin = 255, bMax = 0, total = 0;
-      for (let i = 0; i < items.length; i++) {
-        const e = items[i];
-        if (e.r < rMin) rMin = e.r;
-        if (e.r > rMax) rMax = e.r;
-        if (e.g < gMin) gMin = e.g;
-        if (e.g > gMax) gMax = e.g;
-        if (e.b < bMin) bMin = e.b;
-        if (e.b > bMax) bMax = e.b;
-        total += e.count;
-      }
-      const span = Math.max(rMax - rMin, gMax - gMin, bMax - bMin);
-      return { items, rMin, rMax, gMin, gMax, bMin, bMax, total, priority: span * Math.sqrt(total) };
-    }
-
-    const boxes = entries.length ? [makeBox(entries)] : [];
-    while (boxes.length < 256 && boxes.length > 0) {
-      let bestIdx = -1;
-      let bestPrio = -1;
-      for (let i = 0; i < boxes.length; i++) {
-        if (boxes[i].items.length > 1 && boxes[i].priority > bestPrio) {
-          bestPrio = boxes[i].priority;
-          bestIdx = i;
-        }
-      }
-      if (bestIdx === -1) break;
-
-      const box = boxes.splice(bestIdx, 1)[0];
-      const rSpan = box.rMax - box.rMin;
-      const gSpan = box.gMax - box.gMin;
-      const bSpan = box.bMax - box.bMin;
-      const ch = rSpan >= gSpan && rSpan >= bSpan ? 'r' : gSpan >= bSpan ? 'g' : 'b';
-
-      box.items.sort((a, b) => a[ch] - b[ch]);
-      const half = box.total / 2;
-      let acc = 0;
-      let split = 1;
-      for (let i = 0; i < box.items.length - 1; i++) {
-        acc += box.items[i].count;
-        if (acc >= half) {
-          split = i + 1;
-          break;
-        }
-      }
-      boxes.push(makeBox(box.items.slice(0, split)), makeBox(box.items.slice(split)));
-    }
-
-    const pal = new Uint8Array(256 * 3);
-    const palLen = Math.min(256, boxes.length);
-    for (let i = 0; i < palLen; i++) {
-      let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
-      const items = boxes[i].items;
-      for (let j = 0; j < items.length; j++) {
-        const it = items[j];
-        rSum += it.r * it.count;
-        gSum += it.g * it.count;
-        bSum += it.b * it.count;
-        wSum += it.count;
-      }
-      pal[i * 3] = clampByte(Math.round(rSum / wSum));
-      pal[i * 3 + 1] = clampByte(Math.round(gSum / wSum));
-      pal[i * 3 + 2] = clampByte(Math.round(bSum / wSum));
-    }
-
-    return { pal, palLen: Math.max(1, palLen) };
-  }
-
-  function quantizeFrameWithPalette(frameCanvas, pal, palLen, lut) {
-    const w = frameCanvas.width;
-    const h = frameCanvas.height;
-    const rgba = frameCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
-    const out = new Uint8Array(w * h);
-
-    for (let y = 0; y < h; y++) {
-      const bRow = BAYER_4X4[y & 3];
-      const rowOff = y * w;
-      for (let x = 0; x < w; x++) {
-        const p = rowOff + x;
-        const i = p * 4;
-        const dither = (bRow[x & 3] / 16 - 0.5) * 14;
-        const r = clampByte(rgba[i] + dither);
-        const g = clampByte(rgba[i + 1] + dither);
-        const b = clampByte(rgba[i + 2] + dither);
-
-        const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
-        let mapped = lut[key];
-        if (mapped === -1) {
-          const qr = ((key >> 10) & 31) * 8 + 4;
-          const qg = ((key >> 5) & 31) * 8 + 4;
-          const qb = (key & 31) * 8 + 4;
-          let best = 0;
-          let bestDist = Infinity;
-          for (let pi = 0; pi < palLen; pi++) {
-            const dr = qr - pal[pi * 3];
-            const dg = qg - pal[pi * 3 + 1];
-            const db = qb - pal[pi * 3 + 2];
-            const dist = dr * dr * 2 + dg * dg * 4 + db * db;
-            if (dist < bestDist) {
-              bestDist = dist;
-              best = pi;
-              if (dist === 0) break;
-            }
-          }
-          mapped = best;
-          lut[key] = mapped;
-        }
-        out[p] = mapped;
-      }
-    }
-    return out;
-  }
-
-  function lzwEncodeGifFrame(indices) {
-    const minCodeSize = 8;
-    const clearCode = 256;
-    const eoiCode = 257;
-    const HASH_SIZE = 16384;
-    const HASH_MASK = HASH_SIZE - 1;
-    const keys = new Int32Array(HASH_SIZE);
-    const vals = new Int16Array(HASH_SIZE);
-    keys.fill(-1);
-
-    const blocks = [];
-    const subBlock = new Uint8Array(255);
-    let subLen = 0;
-
-    let bitBuf = 0;
-    let bitCount = 0;
-
-    function flushSubBlock() {
-      if (subLen === 0) return;
-      const chunk = new Uint8Array(subLen + 1);
-      chunk[0] = subLen;
-      chunk.set(subBlock.subarray(0, subLen), 1);
-      blocks.push(chunk);
-      subLen = 0;
-    }
-
-    function writeBits(code, size) {
-      bitBuf |= code << bitCount;
-      bitCount += size;
-      while (bitCount >= 8) {
-        subBlock[subLen++] = bitBuf & 0xff;
-        bitBuf >>= 8;
-        bitCount -= 8;
-        if (subLen === 255) flushSubBlock();
-      }
-    }
-
-    let codeSize = minCodeSize + 1;
-    let nextCode = eoiCode + 1;
-    writeBits(clearCode, codeSize);
-
-    let prefix = indices[0];
-    for (let i = 1; i < indices.length; i++) {
-      const k = indices[i];
-      const key = (prefix << 8) | k;
-      let h = ((key * 2654435761) >>> 18) & HASH_MASK;
-      while (keys[h] !== -1 && keys[h] !== key) {
-        h = (h + 1) & HASH_MASK;
-      }
-
-      if (keys[h] === key) {
-        prefix = vals[h];
-      } else {
-        writeBits(prefix, codeSize);
-        if (nextCode < 4096) {
-          keys[h] = key;
-          vals[h] = nextCode;
-          nextCode++;
-          if (nextCode > (1 << codeSize) && codeSize < 12) {
-            codeSize++;
-          }
-        } else {
-          writeBits(clearCode, codeSize);
-          keys.fill(-1);
-          codeSize = minCodeSize + 1;
-          nextCode = eoiCode + 1;
-        }
-        prefix = k;
-      }
-    }
-
-    writeBits(prefix, codeSize);
-    writeBits(eoiCode, codeSize);
-    if (bitCount > 0) {
-      subBlock[subLen++] = bitBuf & 0xff;
-    }
-    flushSubBlock();
-
-    let total = 2;
-    for (let i = 0; i < blocks.length; i++) total += blocks[i].length;
-    const out = new Uint8Array(total);
-    let pos = 0;
-    out[pos++] = minCodeSize;
-    for (let i = 0; i < blocks.length; i++) {
-      out.set(blocks[i], pos);
-      pos += blocks[i].length;
-    }
-    out[pos] = 0x00;
-    return out;
-  }
-
-  function encodeAnimatedGifBlob(frameCanvases, delayMs) {
-    // Downscale GIF cleanly to 480x854 for crisp mobile-friendly file sizes with adaptive 256-color palette
-    const gifW = 480;
-    const gifH = 854;
-    const scaledFrames = frameCanvases.map((src) => {
-      const c = document.createElement('canvas');
-      c.width = gifW;
-      c.height = gifH;
-      const ctx = c.getContext('2d', { willReadFrequently: true });
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(src, 0, 0, gifW, gifH);
-      return c;
-    });
-
-    const { pal, palLen } = buildAdaptiveGifPalette(scaledFrames);
-    const lut = new Int16Array(32768);
-    lut.fill(-1);
-    const delayCs = Math.max(5, Math.round(delayMs / 10));
-
-    const parts = [];
-    parts.push(new Uint8Array([
-      0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
-      gifW & 0xff, (gifW >> 8) & 0xff,
-      gifH & 0xff, (gifH >> 8) & 0xff,
-      0xf7, 0x00, 0x00
-    ]));
-    parts.push(pal);
-
-    // NETSCAPE2.0 infinite loop
-    parts.push(new Uint8Array([
-      0x21, 0xff, 0x0b,
-      0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30,
-      0x03, 0x01, 0x00, 0x00, 0x00
-    ]));
-
-    for (let i = 0; i < scaledFrames.length; i++) {
-      parts.push(new Uint8Array([
-        0x21, 0xf9, 0x04, 0x04,
-        delayCs & 0xff, (delayCs >> 8) & 0xff,
-        0x00, 0x00
-      ]));
-      parts.push(new Uint8Array([
-        0x2c,
-        0x00, 0x00, 0x00, 0x00,
-        gifW & 0xff, (gifW >> 8) & 0xff,
-        gifH & 0xff, (gifH >> 8) & 0xff,
-        0x00
-      ]));
-      const indices = quantizeFrameWithPalette(scaledFrames[i], pal, palLen, lut);
-      parts.push(lzwEncodeGifFrame(indices));
-    }
-
-    parts.push(new Uint8Array([0x3b]));
-    return new Blob(parts, { type: 'image/gif' });
-  }
-
-  async function saveFlipbookGif() {
-    const fb = state.flipbook;
-    if (!fb.frames.length) return;
-    dom.flipbookSaveGifBtn.disabled = true;
-    dom.flipbookStatus.textContent = 'building adaptive palette & encoding gif…';
-
-    await sleep(30);
-    try {
-      const blob = encodeAnimatedGifBlob(fb.frames, fb.speedMs);
-      const filename = makeStripFilename().replace('.png', '-flipbook.gif');
-      const file = new File([blob], filename, { type: 'image/gif' });
-
-      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-        try {
-          await navigator.share({ files: [file], title: 'snapmatic flipbook' });
-          dom.flipbookStatus.textContent = 'shared animated gif';
-          return;
-        } catch (err) {
-          if (err && err.name === 'AbortError') {
-            dom.flipbookStatus.textContent = 'ready — choose gif or video';
-            return;
-          }
-        }
-      }
-
-      triggerDownloadBlob(blob, filename);
-      dom.flipbookStatus.textContent = `saved animated gif (${Math.round(blob.size / 1024)} kb)`;
-      showToast('downloaded animated gif');
-    } catch (_) {
-      dom.flipbookStatus.textContent = 'could not encode gif';
-    } finally {
-      dom.flipbookSaveGifBtn.disabled = false;
-    }
-  }
-
-  function pickSupportedVideoMime() {
-    if (typeof MediaRecorder === 'undefined') return null;
-    const candidates = [
-      'video/webm;codecs=vp9',
-      'video/webm;codecs=vp8',
-      'video/webm',
-      'video/mp4'
-    ];
-    for (const mime of candidates) {
-      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(mime)) {
-        return mime;
-      }
-    }
-    return '';
-  }
-
-  async function recordFlipbookVideo() {
-    const fb = state.flipbook;
-    if (fb.recording || !fb.frames.length) return;
-
-    const mimeType = pickSupportedVideoMime();
-    if (mimeType === null || !dom.flipbookPreviewCanvas.captureStream) {
-      dom.flipbookStatus.textContent = 'video recording unsupported here — use save gif';
-      return;
-    }
-
-    fb.recording = true;
-    fb.videoBlob = null;
-    setFlipbookSpeedControlsDisabled(true);
-    dom.flipbookVideoReadyBtn.classList.add('is-hidden');
-    dom.flipbookSaveVideoBtn.disabled = true;
-    dom.flipbookSaveVideoBtn.textContent = 'recording…';
-
-    try {
-      fb.startTime = performance.now();
-      const stream = dom.flipbookPreviewCanvas.captureStream(30);
-      const chunks = [];
-
-      let recorder;
-      try {
-        recorder = mimeType
-          ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 5000000 })
-          : new MediaRecorder(stream);
-      } catch (_) {
-        recorder = new MediaRecorder(stream);
-      }
-      fb.activeRecorder = recorder;
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-      };
-
-      const donePromise = new Promise((resolve) => {
-        recorder.onstop = resolve;
-      });
-
-      recorder.start(200);
-
-      const loops = fb.frames.length === 1 ? 3 : 3;
-      const loopDur = fb.frames.length * fb.speedMs;
-
-      for (let l = 1; l <= loops; l++) {
-        if (!fb.open) break;
-        dom.flipbookStatus.textContent = `recording hd video (loop ${l} / ${loops})…`;
-        const endAt = performance.now() + loopDur;
-        while (fb.open && performance.now() < endAt) {
-          await sleep(100);
-        }
-      }
-
-      if (recorder.state !== 'inactive') {
-        recorder.stop();
-      }
-      await donePromise;
-      stream.getTracks().forEach((t) => t.stop());
-      fb.activeRecorder = null;
-
-      if (!fb.open) return;
-
-      const outType = (chunks[0] && chunks[0].type) || recorder.mimeType || mimeType || 'video/webm';
-      const blob = new Blob(chunks, { type: outType });
-      if (!blob.size) {
-        dom.flipbookStatus.textContent = 'browser returned empty video — use save gif instead';
-        return;
-      }
-
-      fb.videoBlob = blob;
-      fb.videoExt = outType.includes('mp4') ? 'mp4' : 'webm';
-      dom.flipbookVideoReadyBtn.textContent = navigator.share ? `☞ share / save .${fb.videoExt}` : `☞ download .${fb.videoExt}`;
-      dom.flipbookVideoReadyBtn.classList.remove('is-hidden');
-      dom.flipbookStatus.textContent = `hd video ready (${Math.round(blob.size / 1024)} kb) — tap button to save`;
-
-      if (!navigator.share) {
-        triggerDownloadBlob(blob, makeStripFilename().replace('.png', `-flipbook.${fb.videoExt}`));
-      }
-    } catch (_) {
-      dom.flipbookStatus.textContent = 'video recording failed here — use save gif';
-    } finally {
-      fb.recording = false;
-      fb.activeRecorder = null;
-      setFlipbookSpeedControlsDisabled(false);
-      dom.flipbookSaveVideoBtn.disabled = false;
-      dom.flipbookSaveVideoBtn.textContent = 'record again';
-    }
-  }
-
-  async function downloadOrShareRecordedVideo() {
-    const fb = state.flipbook;
-    if (!fb.videoBlob) return;
-    const filename = makeStripFilename().replace('.png', `-flipbook.${fb.videoExt}`);
-    const file = new File([fb.videoBlob], filename, { type: fb.videoBlob.type || 'video/webm' });
-
-    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: 'snapmatic flipbook video' });
-        return;
-      } catch (err) {
-        if (err && err.name === 'AbortError') return;
-      }
-    }
-    triggerDownloadBlob(fb.videoBlob, filename);
-    showToast(`downloaded flipbook (.${fb.videoExt})`);
-  }
-
   /* ==================== FULL-RES LOCAL GALLERY & SESSION AUTO-SAVE (IndexedDB) ==================== */
   const LocalGalleryDB = {
     dbPromise: null,
@@ -4723,6 +4613,9 @@
           }
           if (!db.objectStoreNames.contains(IDB_SESSION_STORE)) {
             db.createObjectStore(IDB_SESSION_STORE, { keyPath: 'key' });
+          }
+          if (!db.objectStoreNames.contains(IDB_BLOB_STORE)) {
+            db.createObjectStore(IDB_BLOB_STORE, { keyPath: 'id' });
           }
         };
         req.onsuccess = () => resolve(req.result);
@@ -4790,15 +4683,115 @@
     async clearSession() {
       const db = await this.open();
       return new Promise((resolve, reject) => {
-        const tx = db.transaction(IDB_SESSION_STORE, 'readwrite');
+        const tx = db.transaction([IDB_SESSION_STORE, IDB_BLOB_STORE], 'readwrite');
         tx.objectStore(IDB_SESSION_STORE).delete('active');
+        tx.objectStore(IDB_BLOB_STORE).clear();
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
+      });
+    },
+    async putSlotBlob(id, localBlob, remoteBlob) {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_BLOB_STORE, 'readwrite');
+        tx.objectStore(IDB_BLOB_STORE).put({ id, localBlob, remoteBlob });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    },
+    async getSlotBlob(id) {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_BLOB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_BLOB_STORE).get(id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
       });
     }
   };
 
+  async function ensureSlotBlobsCached(slot) {
+    if (!slot || !slot.id) return null;
+    if (state.slotBlobCache.has(slot.id)) {
+      return state.slotBlobCache.get(slot.id);
+    }
+    const localBlob = slot.local ? await canvasToBlob(slot.local, 'image/jpeg', 0.93) : null;
+    const remoteBlob = slot.remote ? await canvasToBlob(slot.remote, 'image/jpeg', 0.93) : null;
+    const pair = { localBlob, remoteBlob };
+    state.slotBlobCache.set(slot.id, pair);
+    // Keep cache bounded
+    if (state.slotBlobCache.size > 16) {
+      const oldestKey = state.slotBlobCache.keys().next().value;
+      if (oldestKey) state.slotBlobCache.delete(oldestKey);
+    }
+    await LocalGalleryDB.putSlotBlob(slot.id, localBlob, remoteBlob).catch(() => {});
+    return pair;
+  }
+
+  function buildSerializableStyleState() {
+    return {
+      mode: state.mode,
+      layout: state.layout,
+      splitStyle: state.splitStyle,
+      swapSides: state.swapSides,
+      partnerBalance: state.partnerBalance,
+      filterId: state.filterId,
+      filterStrength: state.filterStrength,
+      exposure: state.exposure,
+      contrast: state.contrast,
+      warmth: state.warmth,
+      saturation: state.saturation,
+      fade: state.fade,
+      frameColorId: state.frameColorId,
+      customPaperHex: state.customPaperHex,
+      framePatternId: state.framePatternId,
+      cornerStyle: state.cornerStyle,
+      caption: state.caption,
+      captionFont: state.captionFont,
+      showDateStamp: state.showDateStamp,
+      customDateText: state.customDateText,
+      dateFormat: state.dateFormat,
+      datePlacement: state.datePlacement,
+      showGrain: state.showGrain,
+      showVignette: state.showVignette,
+      showLightLeaks: state.showLightLeaks,
+      showHallmark: state.showHallmark,
+      stickers: state.stickers.map((s) => ({ ...s })),
+      doodles: state.doodles.map((d) => ({
+        tool: d.tool || 'pen',
+        color: d.color,
+        sizeNorm: d.sizeNorm,
+        points: d.points.map((p) => ({ nx: p.nx, ny: p.ny }))
+      }))
+    };
+  }
+
+  async function buildEditableProjectSnapshot() {
+    const serializedSlots = await Promise.all(
+      state.slots.map(async (slot) => {
+        if (!slot) return null;
+        const blobs = await ensureSlotBlobsCached(slot);
+        return {
+          id: slot.id,
+          shotKey: slot.shotKey,
+          localBlob: blobs ? blobs.localBlob : null,
+          remoteBlob: blobs ? blobs.remoteBlob : null,
+          remoteIsHD: Boolean(slot.remoteIsHD),
+          localIsPlaceholder: Boolean(slot.localIsPlaceholder),
+          mode: slot.mode,
+          hostIsLocal: Boolean(slot.hostIsLocal),
+          adjust: slot.adjust ? { ...slot.adjust } : { panX: 0, panY: 0, zoom: 1, rotation: 0, flipX: false }
+        };
+      })
+    );
+    return {
+      ...buildSerializableStyleState(),
+      slots: serializedSlots
+    };
+  }
+
   function scheduleSessionSave() {
+    if (state.suppressPersist) return;
     clearTimeout(state.sessionSaveTimer);
     state.sessionSaveTimer = setTimeout(() => {
       persistActiveSession().catch(() => {});
@@ -4812,44 +4805,27 @@
       return;
     }
 
-    const serializedSlots = await Promise.all(
+    // Only encode any new/uncached slot once — metadata edits never re-encode photos!
+    const slotRefs = await Promise.all(
       state.slots.map(async (slot) => {
         if (!slot) return null;
-        const localBlob = slot.local ? await canvasToBlob(slot.local, 'image/jpeg', 0.93) : null;
-        const remoteBlob = slot.remote ? await canvasToBlob(slot.remote, 'image/jpeg', 0.93) : null;
+        await ensureSlotBlobsCached(slot);
         return {
           id: slot.id,
           shotKey: slot.shotKey,
-          localBlob,
-          remoteBlob,
           remoteIsHD: Boolean(slot.remoteIsHD),
+          localIsPlaceholder: Boolean(slot.localIsPlaceholder),
           mode: slot.mode,
-          hostIsLocal: Boolean(slot.hostIsLocal)
+          hostIsLocal: Boolean(slot.hostIsLocal),
+          adjust: slot.adjust ? { ...slot.adjust } : { panX: 0, panY: 0, zoom: 1, rotation: 0, flipX: false }
         };
       })
     );
 
     await LocalGalleryDB.saveSession({
       savedAt: Date.now(),
-      layout: state.layout,
-      splitStyle: state.splitStyle,
-      swapSides: state.swapSides,
-      filterId: state.filterId,
-      filterStrength: state.filterStrength,
-      exposure: state.exposure,
-      frameColorId: state.frameColorId,
-      customPaperHex: state.customPaperHex,
-      framePatternId: state.framePatternId,
-      caption: state.caption,
-      captionFont: state.captionFont,
-      showDateStamp: state.showDateStamp,
-      showGrain: state.showGrain,
-      showVignette: state.showVignette,
-      showLightLeaks: state.showLightLeaks,
-      showHallmark: state.showHallmark,
-      stickers: state.stickers,
-      doodles: state.doodles,
-      slots: serializedSlots
+      ...buildSerializableStyleState(),
+      slotRefs
     });
   }
 
@@ -4863,54 +4839,100 @@
     }
   }
 
-  async function restoreActiveSession() {
+  async function applySavedProjectSnapshot(saved, toastMsg = 'restored previous roll', openStudio = false) {
+    if (!saved) return false;
+    const rawList = Array.isArray(saved.slotRefs) ? saved.slotRefs : Array.isArray(saved.slots) ? saved.slots : null;
+    if (!rawList || !rawList.some(Boolean)) return false;
+
+    const restoredSlots = await Promise.all(
+      rawList.slice(0, 4).map(async (s) => {
+        if (!s) return null;
+        let localBlob = s.localBlob || null;
+        let remoteBlob = s.remoteBlob || null;
+        if (!localBlob && s.id) {
+          const rec = await LocalGalleryDB.getSlotBlob(s.id).catch(() => null);
+          if (rec) {
+            localBlob = rec.localBlob || null;
+            remoteBlob = rec.remoteBlob || null;
+          }
+        }
+        if (!localBlob) return null;
+        const local = await blobToCanvas(localBlob);
+        if (!local) return null;
+        const remote = remoteBlob ? await blobToCanvas(remoteBlob) : null;
+        const slotId = s.id || uid();
+        state.slotBlobCache.set(slotId, { localBlob, remoteBlob });
+        return {
+          id: slotId,
+          shotKey: s.shotKey || uid(),
+          local,
+          remote,
+          remoteIsHD: Boolean(s.remoteIsHD),
+          localIsPlaceholder: Boolean(s.localIsPlaceholder),
+          mode: s.mode || 'solo',
+          hostIsLocal: Boolean(s.hostIsLocal),
+          adjust: s.adjust ? { ...s.adjust } : { panX: 0, panY: 0, zoom: 1, rotation: 0, flipX: false }
+        };
+      })
+    );
+
+    while (restoredSlots.length < 4) restoredSlots.push(null);
+    if (!restoredSlots.some(Boolean)) return false;
+
+    state.suppressPersist = true;
     try {
-      const saved = await LocalGalleryDB.loadSession();
-      if (!saved || !Array.isArray(saved.slots)) return false;
-      if (!saved.slots.some(Boolean)) return false;
-
-      const restoredSlots = await Promise.all(
-        saved.slots.slice(0, 4).map(async (s) => {
-          if (!s || !s.localBlob) return null;
-          const local = await blobToCanvas(s.localBlob);
-          if (!local) return null;
-          const remote = s.remoteBlob ? await blobToCanvas(s.remoteBlob) : null;
-          return {
-            id: s.id || uid(),
-            shotKey: s.shotKey || uid(),
-            local,
-            remote,
-            remoteIsHD: Boolean(s.remoteIsHD),
-            mode: s.mode || 'solo',
-            hostIsLocal: Boolean(s.hostIsLocal)
-          };
-        })
-      );
-
-      while (restoredSlots.length < 4) restoredSlots.push(null);
-      if (!restoredSlots.some(Boolean)) return false;
-
       state.slots = restoredSlots;
+      state.adjustSlotIndex = -1;
       if (saved.layout && LAYOUTS[saved.layout]) state.layout = saved.layout;
       if (saved.splitStyle) state.splitStyle = saved.splitStyle;
       if (typeof saved.swapSides === 'boolean') state.swapSides = saved.swapSides;
+      if (typeof saved.partnerBalance === 'number') state.partnerBalance = saved.partnerBalance;
       if (saved.filterId) state.filterId = saved.filterId;
       if (typeof saved.filterStrength === 'number') state.filterStrength = saved.filterStrength;
       if (typeof saved.exposure === 'number') state.exposure = saved.exposure;
+      if (typeof saved.contrast === 'number') state.contrast = saved.contrast;
+      if (typeof saved.warmth === 'number') state.warmth = saved.warmth;
+      if (typeof saved.saturation === 'number') state.saturation = saved.saturation;
+      if (typeof saved.fade === 'number') state.fade = saved.fade;
       if (saved.frameColorId) state.frameColorId = saved.frameColorId;
       if (saved.customPaperHex) state.customPaperHex = saved.customPaperHex;
       if (saved.framePatternId) state.framePatternId = saved.framePatternId;
+      if (saved.cornerStyle) state.cornerStyle = saved.cornerStyle;
       if (typeof saved.caption === 'string') state.caption = saved.caption;
       if (saved.captionFont) state.captionFont = saved.captionFont;
       if (typeof saved.showDateStamp === 'boolean') state.showDateStamp = saved.showDateStamp;
+      if (typeof saved.customDateText === 'string') state.customDateText = saved.customDateText;
+      if (saved.dateFormat) state.dateFormat = saved.dateFormat;
+      if (saved.datePlacement) state.datePlacement = saved.datePlacement;
       if (typeof saved.showGrain === 'boolean') state.showGrain = saved.showGrain;
       if (typeof saved.showVignette === 'boolean') state.showVignette = saved.showVignette;
       if (typeof saved.showLightLeaks === 'boolean') state.showLightLeaks = saved.showLightLeaks;
       if (typeof saved.showHallmark === 'boolean') state.showHallmark = saved.showHallmark;
-      if (Array.isArray(saved.stickers)) state.stickers = saved.stickers;
-      if (Array.isArray(saved.doodles)) state.doodles = saved.doodles;
+      if (Array.isArray(saved.stickers)) {
+        state.stickers = saved.stickers.map((st) => {
+          if (st.imageDataUrl) ensureStickerImageLoaded(st.imageDataUrl);
+          return { ...st };
+        });
+      } else {
+        state.stickers = [];
+      }
+      if (Array.isArray(saved.doodles)) {
+        state.doodles = saved.doodles.map((d) => ({
+          tool: d.tool || 'pen',
+          color: d.color || '#F6EA28',
+          sizeNorm: d.sizeNorm || 0.014,
+          points: (d.points || []).map((p) => ({ nx: p.nx, ny: p.ny }))
+        }));
+      } else {
+        state.doodles = [];
+      }
+      state.stickerUndoStack = [];
+      state.stickerRedoStack = [];
+      state.doodleRedoStack = [];
+      state.selectedStickerId = null;
       invalidateDoodleCache();
       updateDoodleHistoryButtons();
+      updateStickerHistoryButtons();
 
       setLayout(state.layout, false);
       setSplitStyle(state.splitStyle, false);
@@ -4919,12 +4941,28 @@
       if (dom.liveStripCaption) {
         dom.liveStripCaption.textContent = (state.caption || "snapmatic '26").toLowerCase();
       }
+      syncLivePaperStripTheme();
       syncStudioControlsUI();
       invalidateCanvasCache();
       renderFilmTray();
       state.hasExportedCurrentRoll = true;
-      showToast('restored previous roll');
-      return true;
+    } finally {
+      state.suppressPersist = false;
+    }
+
+    if (openStudio) {
+      switchView('studio');
+    } else if (state.view === 'studio') {
+      renderStudioCanvas();
+    }
+    if (toastMsg) showToast(toastMsg);
+    return true;
+  }
+
+  async function restoreActiveSession() {
+    try {
+      const saved = await LocalGalleryDB.loadSession();
+      return await applySavedProjectSnapshot(saved, 'restored previous roll', false);
     } catch (_) {
       return false;
     }
@@ -4987,9 +5025,11 @@
     const blob = await canvasToBlob(sourceCanvas, 'image/png');
     if (!blob) return;
 
+    const projectSnapshot = await buildEditableProjectSnapshot().catch(() => null);
     const record = {
       id: uid(),
       blob,
+      projectSnapshot,
       caption: (state.caption || 'snapmatic').trim(),
       layout: getLayoutConfig().name,
       together: state.mode === 'together',
@@ -5000,6 +5040,7 @@
     const previewUrl = URL.createObjectURL(blob);
     state.gallery.unshift({ ...record, previewUrl });
     state.lastSavedStripRevision = state.stripRevision;
+    state.lastSavedGalleryItemId = record.id;
     state.hasExportedCurrentRoll = true;
 
     try {
@@ -5071,6 +5112,9 @@
     dom.lightboxImg.src = item.previewUrl || item.dataUrl;
     dom.lightboxMeta.textContent = `${item.layout}${item.together ? ' · 2p' : ''} · ${item.createdAt}`;
     dom.lightboxShareBtn.textContent = navigator.share ? 'share' : 'copy';
+    if (dom.lightboxEditBtn) {
+      dom.lightboxEditBtn.classList.toggle('is-hidden', !item.projectSnapshot);
+    }
     dom.galleryLightbox.classList.remove('is-hidden');
     updateBodyScrollLock();
   }
@@ -5091,8 +5135,14 @@
     dom.splitViewfinder.setAttribute('data-order', localIsFirst ? 'local-first' : 'remote-first');
 
     if (state.splitStyle === 'alternate') {
-      dom.localPaneBadge.textContent = localIsFirst ? 'you · 1,3' : 'you · 2,4';
-      dom.remotePaneBadge.textContent = localIsFirst ? 'friend · 2,4' : 'friend · 1,3';
+      const cfg = getLayoutConfig();
+      if (cfg.count === 3) {
+        dom.localPaneBadge.textContent = localIsFirst ? 'you · 1,3' : 'you · 2';
+        dom.remotePaneBadge.textContent = localIsFirst ? 'friend · 2' : 'friend · 1,3';
+      } else {
+        dom.localPaneBadge.textContent = localIsFirst ? 'you · 1,3' : 'you · 2,4';
+        dom.remotePaneBadge.textContent = localIsFirst ? 'friend · 2,4' : 'friend · 1,3';
+      }
     } else {
       dom.localPaneBadge.textContent = 'you';
       dom.remotePaneBadge.textContent = 'friend';
@@ -5208,6 +5258,9 @@
     dom.togetherModalBtnLabel.textContent = linked ? '☞ room info' : '☞ invite / join';
     dom.waitingFriendOverlay.classList.toggle('is-hidden', linked);
     dom.syncStyleBtn.classList.toggle('is-hidden', !linked);
+    if (dom.liveSyncStyleWrap) dom.liveSyncStyleWrap.classList.toggle('is-hidden', !linked);
+    if (dom.liveSyncStyleToggle) dom.liveSyncStyleToggle.checked = Boolean(state.p2p.liveStyleSync);
+    if (dom.liveSyncStyleState) dom.liveSyncStyleState.textContent = state.p2p.liveStyleSync ? 'on' : 'off';
     if (dom.resyncFramesBtn) dom.resyncFramesBtn.classList.toggle('is-hidden', !linked);
     if (dom.studioMore2pDivider) dom.studioMore2pDivider.classList.toggle('is-hidden', !linked);
     dom.micToggleBtn.classList.toggle('is-hidden', !linked);
@@ -5239,15 +5292,16 @@
     dom.micToggleBtn.classList.toggle('is-mic-live', state.micEnabled);
   }
 
-  function tryPlayRemoteVoice() {
+  function tryPlayRemoteVoice(showUnlockIfBlocked = true) {
     if (!dom.remoteVoiceAudio || !dom.remoteVoiceAudio.srcObject) return;
     dom.remoteVoiceAudio.play()
       .then(() => {
         if (dom.audioUnlockBtn) dom.audioUnlockBtn.classList.add('is-hidden');
       })
       .catch(() => {
-        // Browser autoplay blocked incoming audio — surface 1-tap unlock button!
-        if (dom.audioUnlockBtn) dom.audioUnlockBtn.classList.remove('is-hidden');
+        if (showUnlockIfBlocked && dom.audioUnlockBtn) {
+          dom.audioUnlockBtn.classList.remove('is-hidden');
+        }
       });
   }
 
@@ -5302,6 +5356,7 @@
         t.enabled = state.micEnabled;
       });
       updateMicButtonUI();
+      sendPeerMessage({ type: 'mic_state', enabled: state.micEnabled });
       showToast(state.micEnabled ? 'mic live with partner' : 'mic muted');
       return;
     }
@@ -5345,6 +5400,7 @@
       state.micStream = micStream;
       state.micEnabled = true;
       updateMicButtonUI();
+      sendPeerMessage({ type: 'mic_state', enabled: true });
       showToast('mic live with partner');
     } catch (_) {
       state.micEnabled = false;
@@ -5410,6 +5466,7 @@
     dom.remoteVideo.srcObject = stream;
     dom.remoteVideo.play().catch(() => {});
     dom.waitingFriendOverlay.classList.add('is-hidden');
+    applyRemoteVideoTransform();
     updateCropGuides();
   }
 
@@ -5427,7 +5484,15 @@
     });
   }
 
+  function clearP2PJoinTimeout() {
+    if (state.p2p.joinTimeoutId) {
+      clearTimeout(state.p2p.joinTimeoutId);
+      state.p2p.joinTimeoutId = null;
+    }
+  }
+
   function onPeerLinkEstablished(method, roomCode) {
+    clearP2PJoinTimeout();
     state.p2p.connected = true;
     state.p2p.method = method;
     state.p2p.roomCode = roomCode;
@@ -5452,8 +5517,92 @@
       burstDelayMs: state.burstDelayMs,
       filterId: state.filterId,
       filterStrength: state.filterStrength,
-      exposure: state.exposure
+      exposure: state.exposure,
+      mirror: Boolean(state.mirror),
+      zoom: state.nativeZoomCaps ? 1 : Number(Math.max(1, state.cameraZoom).toFixed(2))
     });
+  }
+
+  async function sendChunkedPeerMessage(payload) {
+    if (!state.p2p.connected) return false;
+    const raw = JSON.stringify(payload);
+    if (raw.length <= CHUNK_SIZE) {
+      return sendPeerMessage(payload);
+    }
+    const msgId = uid();
+    const totalChunks = Math.ceil(raw.length / CHUNK_SIZE);
+    sendPeerMessage({ type: 'msg_start', msgId, totalChunks });
+    for (let i = 0; i < totalChunks; i++) {
+      if (!state.p2p.connected) return false;
+      if (i % 4 === 0) await waitForDataChannelDrain();
+      sendPeerMessage({
+        type: 'msg_chunk',
+        msgId,
+        index: i,
+        data: raw.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE)
+      });
+    }
+    sendPeerMessage({ type: 'msg_end', msgId });
+    return true;
+  }
+
+  function buildFullStyleSyncPayload() {
+    return {
+      type: 'sync_style',
+      layout: state.layout,
+      splitStyle: state.splitStyle,
+      swapSides: state.swapSides,
+      partnerBalance: state.partnerBalance,
+      frameColorId: state.frameColorId,
+      customPaperHex: state.customPaperHex,
+      framePatternId: state.framePatternId,
+      cornerStyle: state.cornerStyle,
+      caption: state.caption,
+      captionFont: state.captionFont,
+      filterId: state.filterId,
+      filterStrength: state.filterStrength,
+      exposure: state.exposure,
+      contrast: state.contrast,
+      warmth: state.warmth,
+      saturation: state.saturation,
+      fade: state.fade,
+      showDateStamp: state.showDateStamp,
+      customDateText: state.customDateText,
+      dateFormat: state.dateFormat,
+      datePlacement: state.datePlacement,
+      showGrain: state.showGrain,
+      showVignette: state.showVignette,
+      showLightLeaks: state.showLightLeaks,
+      showHallmark: state.showHallmark,
+      slotAdjusts: state.slots.map((s) => (s && s.adjust ? { ...s.adjust } : null)),
+      stickers: state.stickers.map((s) => ({
+        packId: s.packId,
+        customText: s.customText || null,
+        textMode: s.textMode || 'stamp',
+        stampFont: s.stampFont || 'typewriter',
+        stampStyle: s.stampStyle || 'classic',
+        imageDataUrl: s.imageDataUrl || null,
+        flipped: Boolean(s.flipped),
+        w: s.w,
+        h: s.h,
+        nx: s.nx,
+        ny: s.ny,
+        scale: s.scale,
+        rotation: s.rotation
+      })),
+      doodles: state.doodles.map((d) => ({
+        tool: d.tool || 'pen',
+        color: d.color,
+        sizeNorm: d.sizeNorm,
+        pts: d.points.map((p) => [p.nx, p.ny])
+      }))
+    };
+  }
+
+  function sendFullStyleSyncToPartner(notify = true) {
+    if (!state.p2p.connected) return;
+    sendChunkedPeerMessage(buildFullStyleSyncPayload());
+    if (notify) showToast('synced style, stickers & doodles to partner');
   }
 
   function getActiveDataChannel() {
@@ -5607,6 +5756,9 @@
         break;
 
       case 'hello':
+        if (typeof msg.mirror === 'boolean') state.p2p.remoteMirror = msg.mirror;
+        if (typeof msg.zoom === 'number') state.p2p.remoteZoom = Math.max(1, Math.min(3, msg.zoom));
+        applyRemoteVideoTransform();
         // Guest aligns to Host's booth settings immediately on join
         if (!state.p2p.isHost) {
           if (msg.layout && LAYOUTS[msg.layout]) setLayout(msg.layout, false);
@@ -5627,6 +5779,51 @@
           renderStudioCanvas();
         }
         break;
+
+      case 'peer_cam_state':
+        if (typeof msg.mirror === 'boolean') state.p2p.remoteMirror = msg.mirror;
+        if (typeof msg.zoom === 'number') state.p2p.remoteZoom = Math.max(1, Math.min(3, msg.zoom));
+        applyRemoteVideoTransform();
+        break;
+
+      case 'mic_state':
+        state.p2p.remoteMicEnabled = Boolean(msg.enabled);
+        if (state.p2p.remoteMicEnabled) {
+          tryPlayRemoteVoice(true);
+          showToast('partner voice mic is live');
+        } else if (dom.audioUnlockBtn) {
+          dom.audioUnlockBtn.classList.add('is-hidden');
+        }
+        break;
+
+      case 'msg_start':
+        state.p2p.incomingMessages.set(msg.msgId, {
+          totalChunks: msg.totalChunks,
+          receivedCount: 0,
+          chunks: new Array(msg.totalChunks)
+        });
+        break;
+
+      case 'msg_chunk': {
+        const mRec = state.p2p.incomingMessages.get(msg.msgId);
+        if (mRec && msg.index >= 0 && msg.index < mRec.totalChunks) {
+          if (mRec.chunks[msg.index] === undefined) mRec.receivedCount++;
+          mRec.chunks[msg.index] = msg.data;
+        }
+        break;
+      }
+
+      case 'msg_end': {
+        const mRec = state.p2p.incomingMessages.get(msg.msgId);
+        state.p2p.incomingMessages.delete(msg.msgId);
+        if (mRec && mRec.receivedCount === mRec.totalChunks) {
+          try {
+            const parsed = JSON.parse(mRec.chunks.join(''));
+            handlePeerMessage(parsed);
+          } catch (_) {}
+        }
+        break;
+      }
 
       case 'sync_booth':
         if (msg.layout && LAYOUTS[msg.layout] && msg.layout !== state.layout) {
@@ -5680,6 +5877,7 @@
           timerMode: msg.timerMode || state.timerMode,
           burstDelayMs: typeof msg.burstDelayMs === 'number' ? msg.burstDelayMs : state.burstDelayMs,
           retakeSlot: msg.retakeSlot !== undefined ? msg.retakeSlot : null,
+          returnToStudioOverride: typeof msg.returnToStudio === 'boolean' ? msg.returnToStudio : null,
           poses: Array.isArray(msg.poses) ? msg.poses : null,
           startDelayMs: typeof msg.startDelayMs === 'number' ? msg.startDelayMs : 0
         });
@@ -5790,15 +5988,17 @@
               hostIsLocal: state.p2p.isHost
             };
           } else {
-            // Partner uploaded or synced into a slot we don't have yet — keep placeholder for local until we shoot/upload
+            // Partner uploaded or synced into a slot we don't have yet — mark local as placeholder so our upload/shoot pairs into this slot!
             state.slots[idx] = {
               id: uid(),
               shotKey: rec.shotKey || uid(),
               local: makeFallbackCanvas('YOU'),
               remote: crispRemote,
               remoteIsHD: true,
+              localIsPlaceholder: true,
               mode: 'together',
-              hostIsLocal: state.p2p.isHost
+              hostIsLocal: state.p2p.isHost,
+              adjust: { panX: 0, panY: 0, zoom: 1, rotation: 0, flipX: false }
             };
           }
 
@@ -5816,62 +6016,94 @@
       }
 
       case 'sync_style': {
-        if (msg.layout && LAYOUTS[msg.layout]) setLayout(msg.layout, false);
-        if (msg.splitStyle) setSplitStyle(msg.splitStyle, false);
-        if (typeof msg.swapSides === 'boolean') {
-          state.swapSides = msg.swapSides;
-          updateTogetherViewOrder();
-        }
-        if (msg.frameColorId) state.frameColorId = msg.frameColorId;
-        if (msg.customPaperHex) state.customPaperHex = msg.customPaperHex;
-        if (msg.framePatternId) state.framePatternId = msg.framePatternId;
-        if (typeof msg.caption === 'string') {
-          state.caption = msg.caption;
-          if (dom.liveStripCaption) dom.liveStripCaption.textContent = (state.caption || "snapmatic '26").toLowerCase();
-        }
-        if (msg.captionFont) state.captionFont = msg.captionFont;
-        if (msg.filterId) setFilter(msg.filterId, false);
-        if (typeof msg.filterStrength === 'number') state.filterStrength = msg.filterStrength;
-        if (typeof msg.exposure === 'number') setExposure(msg.exposure, false);
-        if (typeof msg.showDateStamp === 'boolean') state.showDateStamp = msg.showDateStamp;
-        if (typeof msg.showGrain === 'boolean') state.showGrain = msg.showGrain;
-        if (typeof msg.showVignette === 'boolean') state.showVignette = msg.showVignette;
-        if (typeof msg.showLightLeaks === 'boolean') state.showLightLeaks = msg.showLightLeaks;
-        if (typeof msg.showHallmark === 'boolean') state.showHallmark = msg.showHallmark;
+        state.suppressPersist = true;
+        try {
+          if (msg.layout && LAYOUTS[msg.layout]) setLayout(msg.layout, false);
+          if (msg.splitStyle) setSplitStyle(msg.splitStyle, false);
+          if (typeof msg.swapSides === 'boolean') {
+            state.swapSides = msg.swapSides;
+            updateTogetherViewOrder();
+          }
+          if (typeof msg.partnerBalance === 'number') state.partnerBalance = msg.partnerBalance;
+          if (msg.frameColorId) state.frameColorId = msg.frameColorId;
+          if (msg.customPaperHex) state.customPaperHex = msg.customPaperHex;
+          if (msg.framePatternId) state.framePatternId = msg.framePatternId;
+          if (msg.cornerStyle) state.cornerStyle = msg.cornerStyle;
+          if (typeof msg.caption === 'string') {
+            state.caption = msg.caption;
+            if (dom.liveStripCaption) dom.liveStripCaption.textContent = (state.caption || "snapmatic '26").toLowerCase();
+          }
+          if (msg.captionFont) state.captionFont = msg.captionFont;
+          if (msg.filterId) setFilter(msg.filterId, false);
+          if (typeof msg.filterStrength === 'number') state.filterStrength = msg.filterStrength;
+          if (typeof msg.exposure === 'number') setExposure(msg.exposure, false);
+          if (typeof msg.contrast === 'number') state.contrast = msg.contrast;
+          if (typeof msg.warmth === 'number') state.warmth = msg.warmth;
+          if (typeof msg.saturation === 'number') state.saturation = msg.saturation;
+          if (typeof msg.fade === 'number') state.fade = msg.fade;
+          if (typeof msg.showDateStamp === 'boolean') state.showDateStamp = msg.showDateStamp;
+          if (typeof msg.customDateText === 'string') state.customDateText = msg.customDateText;
+          if (msg.dateFormat) state.dateFormat = msg.dateFormat;
+          if (msg.datePlacement) state.datePlacement = msg.datePlacement;
+          if (typeof msg.showGrain === 'boolean') state.showGrain = msg.showGrain;
+          if (typeof msg.showVignette === 'boolean') state.showVignette = msg.showVignette;
+          if (typeof msg.showLightLeaks === 'boolean') state.showLightLeaks = msg.showLightLeaks;
+          if (typeof msg.showHallmark === 'boolean') state.showHallmark = msg.showHallmark;
 
-        if (Array.isArray(msg.stickers)) {
-          state.stickers = msg.stickers.map((s) => ({
-            id: uid(),
-            packId: s.packId,
-            customText: s.customText || null,
-            stampStyle: s.stampStyle || 'classic',
-            flipped: Boolean(s.flipped),
-            w: s.w || 100,
-            h: s.h || 100,
-            nx: typeof s.nx === 'number' ? s.nx : 0.5,
-            ny: typeof s.ny === 'number' ? s.ny : 0.5,
-            scale: s.scale || 1,
-            rotation: s.rotation || 0
-          }));
-          state.selectedStickerId = null;
-        }
-        if (Array.isArray(msg.doodles)) {
-          state.doodles = msg.doodles.map((d) => ({
-            tool: d.tool === 'eraser' ? 'eraser' : 'pen',
-            color: d.color || '#F6EA28',
-            sizeNorm: typeof d.sizeNorm === 'number' ? d.sizeNorm : 0.015,
-            points: (d.pts || []).map(([nx, ny]) => ({ nx, ny }))
-          }));
-          state.doodleRedoStack = [];
-          invalidateDoodleCache();
-          updateDoodleHistoryButtons();
+          if (Array.isArray(msg.slotAdjusts)) {
+            msg.slotAdjusts.forEach((adj, idx) => {
+              if (adj && state.slots[idx]) {
+                state.slots[idx].adjust = { ...adj };
+              }
+            });
+          }
+
+          if (Array.isArray(msg.stickers)) {
+            state.stickers = msg.stickers.map((s) => {
+              if (s.imageDataUrl) ensureStickerImageLoaded(s.imageDataUrl);
+              return {
+                id: uid(),
+                packId: s.packId,
+                customText: s.customText || null,
+                textMode: s.textMode || 'stamp',
+                stampFont: s.stampFont || 'typewriter',
+                stampStyle: s.stampStyle || 'classic',
+                imageDataUrl: s.imageDataUrl || null,
+                flipped: Boolean(s.flipped),
+                w: s.w || 100,
+                h: s.h || 100,
+                nx: typeof s.nx === 'number' ? s.nx : 0.5,
+                ny: typeof s.ny === 'number' ? s.ny : 0.5,
+                scale: s.scale || 1,
+                rotation: s.rotation || 0
+              };
+            });
+            state.selectedStickerId = null;
+          }
+          if (Array.isArray(msg.doodles)) {
+            state.doodles = msg.doodles.map((d) => ({
+              tool: d.tool || 'pen',
+              color: d.color || '#F6EA28',
+              sizeNorm: typeof d.sizeNorm === 'number' ? d.sizeNorm : 0.015,
+              points: (d.pts || []).map(([nx, ny]) => ({ nx, ny }))
+            }));
+            state.doodleRedoStack = [];
+            invalidateDoodleCache();
+            updateDoodleHistoryButtons();
+          }
+        } finally {
+          state.suppressPersist = false;
         }
 
-        markStripChanged();
+        state.stripRevision++;
+        scheduleSessionSave();
         invalidateCanvasCache();
+        syncLivePaperStripTheme();
         syncStudioControlsUI();
         renderStudioCanvas();
-        showToast('synced frame, stickers & doodles from partner');
+        if (!state.p2p.liveStyleSync) {
+          showToast('synced frame, stickers & doodles from partner');
+        }
         break;
       }
 
@@ -5885,6 +6117,7 @@
   }
 
   function cleanupP2PObjects() {
+    clearP2PJoinTimeout();
     stopVoiceMic();
     if (state.p2p.mediaCall) {
       try { state.p2p.mediaCall.close(); } catch (_) {}
@@ -5913,6 +6146,9 @@
     state.p2p.roomCode = null;
     state.p2p.isHost = false;
     state.p2p.partnerPeerId = null;
+    state.p2p.remoteMirror = false;
+    state.p2p.remoteZoom = 1;
+    state.p2p.remoteMicEnabled = false;
     state.p2p.peer = null;
     state.p2p.dataConn = null;
     state.p2p.mediaCall = null;
@@ -5922,6 +6158,7 @@
     state.p2p.manualSilentTrack = null;
     state.p2p.manualSilentCtx = null;
     state.p2p.incomingFrames.clear();
+    state.p2p.incomingMessages.clear();
     state.p2p.pendingRemoteFrames.clear();
     state.p2p.sendQueue = [];
     state.p2p.sendingFrame = false;
@@ -5929,6 +6166,7 @@
 
     if (dom.remoteVideo) {
       dom.remoteVideo.srcObject = null;
+      dom.remoteVideo.style.transform = '';
     }
     state.remoteStream = null;
     updateHdSyncUI();
@@ -6050,7 +6288,7 @@
     renderRoomQrCode(getInviteLinkUrl());
 
     const peer = new window.Peer(PEER_PREFIX + code, {
-      config: { iceServers: ICE_SERVERS }
+      config: { iceServers: getActiveIceServers() }
     });
     state.p2p.peer = peer;
 
@@ -6072,6 +6310,13 @@
     peer.on('call', handleIncomingPeerJsCall);
 
     peer.on('error', (err) => {
+      if (err && err.type === 'unavailable-id' && reuseCode) {
+        dom.hostWaitingStatus.textContent = 'previous code still held by broker — generating fresh room…';
+        setTimeout(() => {
+          if (!state.p2p.connected) hostInstantRoom(null);
+        }, 400);
+        return;
+      }
       dom.hostWaitingStatus.textContent =
         err && err.type === 'unavailable-id'
           ? 'code busy — tap create room again'
@@ -6100,8 +6345,15 @@
     state.p2p.droppedRoom = false;
     dom.joinStatusMsg.textContent = `connecting to room ${code}…`;
 
+    clearP2PJoinTimeout();
+    state.p2p.joinTimeoutId = setTimeout(() => {
+      if (!state.p2p.connected) {
+        dom.joinStatusMsg.textContent = 'timed out (strict nat / firewall?) — add a turn server below or use zero-server manual';
+      }
+    }, 12000);
+
     const peer = new window.Peer({
-      config: { iceServers: ICE_SERVERS }
+      config: { iceServers: getActiveIceServers() }
     });
     state.p2p.peer = peer;
 
@@ -6121,10 +6373,11 @@
     peer.on('call', handleIncomingPeerJsCall);
 
     peer.on('error', (err) => {
+      clearP2PJoinTimeout();
       dom.joinStatusMsg.textContent =
         err && err.type === 'peer-unavailable'
           ? `room ${code} not found — check code or ask host to stay open`
-          : 'p2p connection failed — try zero-server manual';
+          : 'p2p connection failed — add turn server or try zero-server manual';
     });
   }
 
@@ -6177,7 +6430,7 @@
   }
 
   function createManualPeerConnection() {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const pc = new RTCPeerConnection({ iceServers: getActiveIceServers() });
     const stream = getOutgoingStream();
     if (stream) {
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
@@ -6190,7 +6443,8 @@
       if (ev.track && ev.track.kind === 'audio' && dom.remoteVoiceAudio) {
         const audioStream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
         dom.remoteVoiceAudio.srcObject = audioStream;
-        tryPlayRemoteVoice();
+        // Only surface "hear" autoplay-unlock button if partner actually enabled their mic
+        tryPlayRemoteVoice(state.p2p.remoteMicEnabled);
         return;
       }
       if (ev.streams && ev.streams[0]) {
@@ -6320,9 +6574,47 @@
     }
   }
 
+  function remapDecorationsForLayoutChange(oldLayoutId, newLayoutId) {
+    const oldCfg = LAYOUTS[oldLayoutId];
+    const newCfg = LAYOUTS[newLayoutId];
+    if (!oldCfg || !newCfg || oldLayoutId === newLayoutId) return;
+
+    const scale = Math.min(newCfg.width / oldCfg.width, newCfg.height / oldCfg.height);
+    const oldCx = oldCfg.width / 2;
+    const oldCy = oldCfg.height / 2;
+    const newCx = newCfg.width / 2;
+    const newCy = newCfg.height / 2;
+
+    const mapPt = (nx, ny) => {
+      const px = (nx * oldCfg.width - oldCx) * scale + newCx;
+      const py = (ny * oldCfg.height - oldCy) * scale + newCy;
+      return {
+        nx: Math.max(0.02, Math.min(0.98, px / newCfg.width)),
+        ny: Math.max(0.02, Math.min(0.98, py / newCfg.height))
+      };
+    };
+
+    state.stickers.forEach((st) => {
+      const m = mapPt(st.nx, st.ny);
+      st.nx = m.nx;
+      st.ny = m.ny;
+    });
+    state.doodles.forEach((stroke) => {
+      if (stroke.sizeNorm) {
+        stroke.sizeNorm = (stroke.sizeNorm * oldCfg.width * scale) / newCfg.width;
+      }
+      stroke.points = stroke.points.map((p) => mapPt(p.nx, p.ny));
+    });
+    if (state.doodles.length) invalidateDoodleCache();
+  }
+
   function setLayout(nextLayout, broadcast = true) {
     if (!LAYOUTS[nextLayout]) return;
-    const changed = state.layout !== nextLayout;
+    const prevLayout = state.layout;
+    const changed = prevLayout !== nextLayout;
+    if (changed && !state.suppressPersist && (state.stickers.length > 0 || state.doodles.length > 0)) {
+      remapDecorationsForLayoutChange(prevLayout, nextLayout);
+    }
     state.layout = nextLayout;
 
     dom.layoutSelector.querySelectorAll('[data-layout]').forEach((b) => {
@@ -6341,11 +6633,10 @@
 
     if (changed && state.view === 'studio') {
       resetStudioViewport(true);
-      if (state.doodles.length > 0) {
-        showToast('layout changed — clear doodles if alignment shifted');
-      }
+      renderFrameAdjustUI();
     }
 
+    updateTogetherViewOrder();
     markStripChanged();
     invalidateCanvasCache();
     renderFilmTray();
@@ -6438,6 +6729,7 @@
     dom.localVideo.classList.toggle('is-mirrored', state.mirror);
     dom.mirrorToggleBtn.classList.toggle('is-active', state.mirror);
     applyCameraZoomTransform();
+    broadcastCamStateToPeer();
   }
 
   function updateFlashUI() {
@@ -6445,13 +6737,96 @@
     if (dom.flashState) dom.flashState.textContent = state.flashEnabled ? 'on' : 'off';
   }
 
+  function updateTimerUI() {
+    if (dom.timerSelector) {
+      dom.timerSelector.querySelectorAll('[data-timer]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.timer === state.timerMode);
+      });
+    }
+    if (dom.activeTimerLabel) {
+      dom.activeTimerLabel.textContent =
+        state.timerMode === 'auto3' ? '3s auto'
+          : state.timerMode === 'auto5' ? '5s auto'
+            : state.timerMode === 'single3' ? '3s single'
+              : 'instant';
+    }
+    updateShutterCopy();
+    updatePoseCueUI();
+  }
+
+  function updateToneSlidersUI() {
+    const fmt = (v) => (v > 0 ? `+${v}` : String(v));
+    if (dom.contrastSlider) dom.contrastSlider.value = String(state.contrast);
+    if (dom.contrastValue) dom.contrastValue.textContent = fmt(state.contrast);
+    if (dom.warmthSlider) dom.warmthSlider.value = String(state.warmth);
+    if (dom.warmthValue) dom.warmthValue.textContent = fmt(state.warmth);
+    if (dom.saturationSlider) dom.saturationSlider.value = String(state.saturation);
+    if (dom.saturationValue) dom.saturationValue.textContent = fmt(state.saturation);
+    if (dom.fadeSlider) dom.fadeSlider.value = String(state.fade);
+    if (dom.fadeValue) dom.fadeValue.textContent = String(state.fade);
+    const hasTone = state.contrast !== 0 || state.warmth !== 0 || state.saturation !== 0 || state.fade !== 0;
+    if (dom.resetToneBtn) dom.resetToneBtn.classList.toggle('is-hidden', !hasTone);
+  }
+
+  function renderFrameAdjustUI() {
+    if (!dom.frameAdjustSelector || !dom.frameAdjustControls) return;
+    const cfg = getLayoutConfig();
+    if (state.adjustSlotIndex >= cfg.count || (state.adjustSlotIndex >= 0 && !state.slots[state.adjustSlotIndex])) {
+      state.adjustSlotIndex = -1;
+    }
+
+    dom.frameAdjustSelector.innerHTML = '';
+    const offBtn = document.createElement('button');
+    offBtn.type = 'button';
+    offBtn.className = 'seg-btn' + (state.adjustSlotIndex === -1 ? ' is-active' : '');
+    offBtn.textContent = 'off';
+    offBtn.addEventListener('click', () => {
+      state.adjustSlotIndex = -1;
+      renderFrameAdjustUI();
+    });
+    dom.frameAdjustSelector.appendChild(offBtn);
+
+    for (let i = 0; i < cfg.count; i++) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'seg-btn' + (state.adjustSlotIndex === i ? ' is-active' : '');
+      btn.textContent = `#${i + 1}`;
+      btn.disabled = !state.slots[i];
+      btn.addEventListener('click', () => {
+        state.adjustSlotIndex = i;
+        renderFrameAdjustUI();
+      });
+      dom.frameAdjustSelector.appendChild(btn);
+    }
+
+    const activeSlot = state.adjustSlotIndex >= 0 ? state.slots[state.adjustSlotIndex] : null;
+    dom.frameAdjustControls.classList.toggle('is-hidden', !activeSlot);
+    if (dom.frameAdjustResetBtn) dom.frameAdjustResetBtn.classList.toggle('is-hidden', !activeSlot);
+
+    if (activeSlot) {
+      if (!activeSlot.adjust) activeSlot.adjust = { panX: 0, panY: 0, zoom: 1, rotation: 0, flipX: false };
+      const a = activeSlot.adjust;
+      if (dom.slotZoomSlider) dom.slotZoomSlider.value = String(Math.round((a.zoom || 1) * 100));
+      if (dom.slotZoomValue) dom.slotZoomValue.textContent = `${(a.zoom || 1).toFixed(1)}×`;
+      if (dom.slotPanXSlider) dom.slotPanXSlider.value = String(Math.round(a.panX || 0));
+      if (dom.slotPanXValue) dom.slotPanXValue.textContent = `${Math.round(a.panX || 0)}%`;
+      if (dom.slotPanYSlider) dom.slotPanYSlider.value = String(Math.round(a.panY || 0));
+      if (dom.slotPanYValue) dom.slotPanYValue.textContent = `${Math.round(a.panY || 0)}%`;
+      if (dom.slotFlipBtn) dom.slotFlipBtn.classList.toggle('is-active', Boolean(a.flipX));
+    }
+  }
+
   function resetStudioEdits() {
     state.frameColorId = 'cream';
     state.customPaperHex = '#FAF8F2';
     state.framePatternId = 'solid';
+    state.cornerStyle = 'sharp';
     state.caption = "snapmatic '26";
     state.captionFont = 'typewriter';
     state.showDateStamp = true;
+    state.customDateText = '';
+    state.dateFormat = 'retro';
+    state.datePlacement = 'last';
     state.showGrain = false;
     state.showVignette = false;
     state.showLightLeaks = false;
@@ -6459,8 +6834,17 @@
     state.filterId = 'natural';
     state.filterStrength = 100;
     state.exposure = 0;
+    state.contrast = 0;
+    state.warmth = 0;
+    state.saturation = 0;
+    state.fade = 0;
+    state.partnerBalance = 0;
+    state.slots.forEach((s) => {
+      if (s) s.adjust = { panX: 0, panY: 0, zoom: 1, rotation: 0, flipX: false };
+    });
 
     if (dom.liveStripCaption) dom.liveStripCaption.textContent = state.caption.toLowerCase();
+    syncLivePaperStripTheme();
     setFilter('natural', false);
     setFilterStrength(100, false);
     setExposure(0, false);
@@ -6480,6 +6864,11 @@
     dom.studioSplitSelector.querySelectorAll('[data-studio-split]').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.studioSplit === state.splitStyle);
     });
+    if (dom.partnerBalanceSlider) dom.partnerBalanceSlider.value = String(state.partnerBalance);
+    if (dom.partnerBalanceValue) dom.partnerBalanceValue.textContent = state.partnerBalance > 0 ? `+${state.partnerBalance}` : String(state.partnerBalance);
+    if (dom.partnerBalanceResetBtn) dom.partnerBalanceResetBtn.classList.toggle('is-hidden', state.partnerBalance === 0);
+
+    renderFrameAdjustUI();
 
     dom.frameColorSwatches.querySelectorAll('[data-color-id]').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.colorId === state.frameColorId);
@@ -6495,11 +6884,30 @@
     dom.framePatternList.querySelectorAll('[data-pattern-id]').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.patternId === state.framePatternId);
     });
+    if (dom.cornerStyleSelector) {
+      dom.cornerStyleSelector.querySelectorAll('[data-corners]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.corners === state.cornerStyle);
+      });
+    }
     dom.captionInput.value = state.caption;
     dom.captionFontSelector.querySelectorAll('[data-font]').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.font === state.captionFont);
     });
     dom.dateStampToggle.checked = state.showDateStamp;
+    if (dom.dateStampOptions) dom.dateStampOptions.classList.toggle('is-hidden', !state.showDateStamp);
+    if (dom.customDateInput && document.activeElement !== dom.customDateInput) {
+      dom.customDateInput.value = state.customDateText || '';
+    }
+    if (dom.dateFormatSelector) {
+      dom.dateFormatSelector.querySelectorAll('[data-date-fmt]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.dateFmt === state.dateFormat);
+      });
+    }
+    if (dom.datePlacementSelector) {
+      dom.datePlacementSelector.querySelectorAll('[data-date-place]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.datePlace === state.datePlacement);
+      });
+    }
     dom.grainToggle.checked = state.showGrain;
     dom.vignetteToggle.checked = state.showVignette;
     if (dom.lightLeakToggle) dom.lightLeakToggle.checked = state.showLightLeaks;
@@ -6515,6 +6923,19 @@
     if (dom.boothExposureSlider) dom.boothExposureSlider.value = String(state.exposure);
     if (dom.boothExposureValue) dom.boothExposureValue.textContent = expStr;
     updateExposureResetButtons();
+    updateToneSlidersUI();
+
+    if (dom.textOverlayModeSelector) {
+      dom.textOverlayModeSelector.querySelectorAll('[data-text-mode]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.textMode === state.textOverlayMode);
+      });
+    }
+    if (dom.stampFontSelector) {
+      dom.stampFontSelector.classList.toggle('is-hidden', state.textOverlayMode !== 'free');
+      dom.stampFontSelector.querySelectorAll('[data-stamp-font]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.stampFont === state.stampFont);
+      });
+    }
 
     dom.shareStripLabel.textContent = navigator.share ? 'share' : 'copy';
     updateSelectedStickerBar();
@@ -6553,6 +6974,7 @@
       btn.setAttribute('aria-label', c.name);
       btn.addEventListener('click', () => {
         state.frameColorId = c.id;
+        syncLivePaperStripTheme();
         markStripChanged();
         invalidateCanvasCache();
         syncStudioControlsUI();
@@ -6635,12 +7057,13 @@
       dom.stickerGrid.appendChild(btn);
     });
 
-    // 6) Doodle ink swatches
+    // 6) Doodle ink swatches (+ 10th custom circular color picker)
     dom.doodleColorSwatches.innerHTML = '';
     DOODLE_COLORS.forEach((c) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'color-swatch' + (c.hex === state.doodleColor ? ' is-active' : '');
+      btn.dataset.doodleHex = c.hex;
       btn.style.background = c.hex;
       btn.title = c.name;
       btn.setAttribute('aria-label', c.name);
@@ -6648,11 +7071,23 @@
         state.doodleColor = c.hex;
         dom.doodleColorSwatches.querySelectorAll('.color-swatch').forEach((el) => el.classList.remove('is-active'));
         btn.classList.add('is-active');
-        setDoodleTool('pen');
+        if (state.doodleTool === 'eraser' || state.doodleTool === 'pan') setDoodleTool('pen');
+        else updateBrushPreview();
         setDoodleMode(true);
       });
       dom.doodleColorSwatches.appendChild(btn);
     });
+    const customInkBtn = document.createElement('button');
+    customInkBtn.type = 'button';
+    customInkBtn.className = 'color-swatch custom-swatch-btn';
+    customInkBtn.dataset.doodleHex = 'custom';
+    customInkBtn.textContent = '+';
+    customInkBtn.title = 'Custom ink color';
+    customInkBtn.setAttribute('aria-label', 'Pick custom doodle ink color');
+    customInkBtn.addEventListener('click', () => {
+      if (dom.customDoodleColorInput) dom.customDoodleColorInput.click();
+    });
+    dom.doodleColorSwatches.appendChild(customInkBtn);
   }
 
   /* ==================== EVENT BINDINGS ==================== */
@@ -6697,6 +7132,7 @@
       state.soundEnabled = !state.soundEnabled;
       dom.soundIconOn.classList.toggle('is-hidden', !state.soundEnabled);
       dom.soundIconOff.classList.toggle('is-hidden', state.soundEnabled);
+      saveUserPrefs();
       if (state.soundEnabled) SoundFX.playBeep(false);
       showToast(state.soundEnabled ? 'booth sounds on' : 'booth sounds muted');
     });
@@ -6721,10 +7157,20 @@
       dom.flashToggle.addEventListener('change', (e) => {
         state.flashEnabled = e.target.checked;
         updateFlashUI();
+        saveUserPrefs();
         showToast(state.flashEnabled ? 'screen flash on' : 'screen flash off');
       });
     }
     dom.flipCamBtn.addEventListener('click', () => {
+      const isTouch = window.matchMedia && window.matchMedia('(hover: none)').matches;
+      if (!isTouch && state.videoDevices.length > 1) {
+        const curIdx = state.videoDevices.findIndex((d) => d.deviceId === state.selectedDeviceId);
+        const nextDev = state.videoDevices[(curIdx + 1) % state.videoDevices.length];
+        if (nextDev && nextDev.deviceId) {
+          startCamera(state.facingMode, nextDev.deviceId);
+          return;
+        }
+      }
       const next = state.facingMode === 'user' ? 'environment' : 'user';
       startCamera(next, '');
     });
@@ -6734,11 +7180,23 @@
       updateMirrorUI();
     });
 
-    // Live Camera Pinch-to-Zoom (Smooth GPU 1x–3x) & Tap Pill Reset
+    // Live Camera Pinch-to-Zoom (Hardware or GPU 1x–3x) & Stepper/Reset Controls
     if (dom.zoomResetBtn) {
       dom.zoomResetBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         setCameraZoom(1);
+      });
+    }
+    if (dom.zoomOutBtn) {
+      dom.zoomOutBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setCameraZoom(Number((state.cameraZoom - 0.3).toFixed(2)));
+      });
+    }
+    if (dom.zoomInBtn) {
+      dom.zoomInBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setCameraZoom(Number((state.cameraZoom + 0.3).toFixed(2)));
       });
     }
     if (dom.viewfinderWrap) {
@@ -6750,7 +7208,7 @@
 
       const isBlockedPinchEvent = (e) => {
         if (!state.cameraReady) return true;
-        if (e.target && e.target.closest('.camera-fallback, .waiting-overlay')) return true;
+        if (e.target && e.target.closest('.camera-fallback, .waiting-overlay, .zoom-controls')) return true;
         if (state.mode === 'together' && dom.remotePane && e.touches && e.touches.length >= 2) {
           const t0Remote = dom.remotePane.contains(e.touches[0].target);
           const t1Remote = dom.remotePane.contains(e.touches[1].target);
@@ -6911,6 +7369,8 @@
       }
       if (state.isCapturing) abortCapture(true);
       state.slots = [null, null, null, null];
+      state.adjustSlotIndex = -1;
+      state.slotBlobCache.clear();
       state.p2p.pendingRemoteFrames.clear();
       clearStripDecorations({ resetTab: true, resetView: true });
       state.hasExportedCurrentRoll = true;
@@ -6940,6 +7400,7 @@
       dom.cropGuideToggle.addEventListener('change', (e) => {
         state.showCropGuide = e.target.checked;
         if (dom.cropGuideState) dom.cropGuideState.textContent = state.showCropGuide ? 'on' : 'off';
+        saveUserPrefs();
         updateCropGuides();
         showToast(state.showCropGuide ? 'crop guide enabled' : 'crop guide off');
       });
@@ -6949,15 +7410,8 @@
       const btn = e.target.closest('[data-timer]');
       if (!btn || state.isCapturing) return;
       state.timerMode = btn.dataset.timer;
-      dom.timerSelector.querySelectorAll('[data-timer]').forEach((b) => {
-        b.classList.toggle('is-active', b.dataset.timer === state.timerMode);
-      });
-      if (dom.activeTimerLabel) {
-        dom.activeTimerLabel.textContent =
-          state.timerMode === 'auto3' ? '3s auto' : state.timerMode === 'auto5' ? '5s auto' : 'manual';
-      }
-      updateShutterCopy();
-      updatePoseCueUI();
+      saveUserPrefs();
+      updateTimerUI();
       closeAllPopovers();
     });
 
@@ -6966,6 +7420,7 @@
         state.posePromptsEnabled = e.target.checked;
         if (dom.posePromptState) dom.posePromptState.textContent = state.posePromptsEnabled ? 'on' : 'off';
         if (dom.rerollPosesBtn) dom.rerollPosesBtn.classList.toggle('is-hidden', !state.posePromptsEnabled);
+        saveUserPrefs();
         if (state.posePromptsEnabled) rerollActivePoses();
         else updatePoseCueUI();
         showToast(state.posePromptsEnabled ? 'pose prompts enabled' : 'pose prompts off');
@@ -6985,6 +7440,7 @@
     if (dom.burstPaceBtn) {
       dom.burstPaceBtn.addEventListener('click', () => {
         state.burstDelayMs = state.burstDelayMs === 900 ? 1500 : 900;
+        saveUserPrefs();
         updateBurstPaceUI();
         if (state.p2p.connected) broadcastBoothSettings();
         showToast(`burst pause: ${(state.burstDelayMs / 1000).toFixed(1)}s`);
@@ -7056,6 +7512,8 @@
         if (!ok) return;
       }
       state.slots = [null, null, null, null];
+      state.adjustSlotIndex = -1;
+      state.slotBlobCache.clear();
       state.p2p.pendingRemoteFrames.clear();
       clearStripDecorations({ resetTab: true, resetView: true });
       state.hasExportedCurrentRoll = true;
@@ -7119,83 +7577,31 @@
       dom.compareOrigBtn.addEventListener('blur', endCompare);
     }
 
+    if (dom.liveSyncStyleToggle) {
+      dom.liveSyncStyleToggle.addEventListener('change', (e) => {
+        state.p2p.liveStyleSync = e.target.checked;
+        if (dom.liveSyncStyleState) dom.liveSyncStyleState.textContent = state.p2p.liveStyleSync ? 'on' : 'off';
+        if (state.p2p.liveStyleSync && state.p2p.connected) {
+          sendFullStyleSyncToPartner(false);
+        }
+        showToast(state.p2p.liveStyleSync ? '2p live style sync on' : '2p live style sync off');
+      });
+    }
+
     dom.syncStyleBtn.addEventListener('click', () => {
       closeAllPopovers();
-      if (!state.p2p.connected) return;
-      sendPeerMessage({
-        type: 'sync_style',
-        layout: state.layout,
-        splitStyle: state.splitStyle,
-        swapSides: state.swapSides,
-        frameColorId: state.frameColorId,
-        customPaperHex: state.customPaperHex,
-        framePatternId: state.framePatternId,
-        caption: state.caption,
-        captionFont: state.captionFont,
-        filterId: state.filterId,
-        filterStrength: state.filterStrength,
-        exposure: state.exposure,
-        showDateStamp: state.showDateStamp,
-        showGrain: state.showGrain,
-        showVignette: state.showVignette,
-        showLightLeaks: state.showLightLeaks,
-        showHallmark: state.showHallmark,
-        stickers: state.stickers.map((s) => ({
-          packId: s.packId,
-          customText: s.customText || null,
-          stampStyle: s.stampStyle || 'classic',
-          flipped: Boolean(s.flipped),
-          w: s.w,
-          h: s.h,
-          nx: s.nx,
-          ny: s.ny,
-          scale: s.scale,
-          rotation: s.rotation
-        })),
-        doodles: state.doodles.map((d) => ({
-          tool: d.tool || 'pen',
-          color: d.color,
-          sizeNorm: d.sizeNorm,
-          pts: d.points.map((p) => [p.nx, p.ny])
-        }))
-      });
-      showToast('synced style, stickers & doodles to partner');
+      sendFullStyleSyncToPartner(true);
     });
 
-    dom.downloadPngBtn.addEventListener('click', downloadCurrentStrip);
-    if (dom.exportFlipbookBtn) dom.exportFlipbookBtn.addEventListener('click', openFlipbookModal);
+    dom.downloadPngBtn.addEventListener('click', () => downloadCurrentStrip('png'));
+    if (dom.downloadJpgBtn) dom.downloadJpgBtn.addEventListener('click', () => downloadCurrentStrip('jpg'));
+    if (dom.exportStoryCardBtn) dom.exportStoryCardBtn.addEventListener('click', exportStoryCard9x16);
     if (dom.exportPrintSheetBtn) dom.exportPrintSheetBtn.addEventListener('click', exportPrintSheet4x6);
+    if (dom.exportIndividualBtn) dom.exportIndividualBtn.addEventListener('click', exportIndividualPhotos);
     dom.shareStripBtn.addEventListener('click', shareCurrentStrip);
     dom.saveGalleryBtn.addEventListener('click', () => {
       saveCanvasToLocalGallery(createExportCanvas(), true, false);
     });
-
-    // Flipbook Preview Modal controls
-    if (dom.closeFlipbookModalBtn) dom.closeFlipbookModalBtn.addEventListener('click', closeFlipbookModal);
-    if (dom.flipbookModal) {
-      dom.flipbookModal.addEventListener('click', (e) => {
-        if (e.target === dom.flipbookModal) closeFlipbookModal();
-      });
-    }
-    if (dom.flipbookSpeedSelector) {
-      dom.flipbookSpeedSelector.addEventListener('click', (e) => {
-        if (state.flipbook.recording) return;
-        const btn = e.target.closest('[data-speed]');
-        if (!btn) return;
-        state.flipbook.speedMs = Number(btn.dataset.speed) || 500;
-        dom.flipbookSpeedSelector.querySelectorAll('[data-speed]').forEach((b) => {
-          b.classList.toggle('is-active', b === btn);
-        });
-        // Clear stale recorded video from previous speed
-        state.flipbook.videoBlob = null;
-        if (dom.flipbookVideoReadyBtn) dom.flipbookVideoReadyBtn.classList.add('is-hidden');
-        dom.flipbookStatus.textContent = 'ready — hd 720p · gif works everywhere · video fits ig stories';
-        state.flipbook.startTime = performance.now();
-      });
-    }
-    if (dom.flipbookSaveGifBtn) dom.flipbookSaveGifBtn.addEventListener('click', saveFlipbookGif);
-    if (dom.flipbookSaveVideoBtn) dom.flipbookSaveVideoBtn.addEventListener('click', recordFlipbookVideo);
-    if (dom.flipbookVideoReadyBtn) dom.flipbookVideoReadyBtn.addEventListener('click', downloadOrShareRecordedVideo);
 
     // Studio Tabs
     document.querySelectorAll('[data-studio-tab]').forEach((tabBtn) => {
@@ -7221,6 +7627,89 @@
       dom.customFrameColorInput.addEventListener('input', (e) => {
         state.customPaperHex = e.target.value;
         state.frameColorId = 'custom';
+        syncLivePaperStripTheme();
+        markStripChanged();
+        invalidateCanvasCache();
+        syncStudioControlsUI();
+        renderStudioCanvas();
+      });
+    }
+
+    // 2P Lighting Balance & Per-Frame Framing Controls
+    if (dom.partnerBalanceSlider) {
+      dom.partnerBalanceSlider.addEventListener('input', (e) => {
+        state.partnerBalance = Math.max(-35, Math.min(35, Number(e.target.value) || 0));
+        if (dom.partnerBalanceValue) dom.partnerBalanceValue.textContent = state.partnerBalance > 0 ? `+${state.partnerBalance}` : String(state.partnerBalance);
+        if (dom.partnerBalanceResetBtn) dom.partnerBalanceResetBtn.classList.toggle('is-hidden', state.partnerBalance === 0);
+        markStripChanged();
+        invalidateCanvasCache();
+        renderStudioCanvas();
+      });
+    }
+    if (dom.partnerBalanceResetBtn) {
+      dom.partnerBalanceResetBtn.addEventListener('click', () => {
+        state.partnerBalance = 0;
+        syncStudioControlsUI();
+        markStripChanged();
+        invalidateCanvasCache();
+        renderStudioCanvas();
+      });
+    }
+
+    const updateActiveSlotAdjust = (mutator) => {
+      const slot = state.adjustSlotIndex >= 0 ? state.slots[state.adjustSlotIndex] : null;
+      if (!slot) return;
+      if (!slot.adjust) slot.adjust = { panX: 0, panY: 0, zoom: 1, rotation: 0, flipX: false };
+      mutator(slot.adjust);
+      renderFrameAdjustUI();
+      markStripChanged();
+      invalidateCanvasCache();
+      renderStudioCanvas();
+    };
+
+    if (dom.slotZoomSlider) {
+      dom.slotZoomSlider.addEventListener('input', (e) => {
+        updateActiveSlotAdjust((a) => { a.zoom = Math.max(1, Math.min(2.5, Number(e.target.value) / 100)); });
+      });
+    }
+    if (dom.slotPanXSlider) {
+      dom.slotPanXSlider.addEventListener('input', (e) => {
+        updateActiveSlotAdjust((a) => { a.panX = Number(e.target.value) || 0; });
+      });
+    }
+    if (dom.slotPanYSlider) {
+      dom.slotPanYSlider.addEventListener('input', (e) => {
+        updateActiveSlotAdjust((a) => { a.panY = Number(e.target.value) || 0; });
+      });
+    }
+    if (dom.slotFlipBtn) {
+      dom.slotFlipBtn.addEventListener('click', () => {
+        updateActiveSlotAdjust((a) => { a.flipX = !a.flipX; });
+      });
+    }
+    if (dom.slotRotateBtn) {
+      dom.slotRotateBtn.addEventListener('click', () => {
+        updateActiveSlotAdjust((a) => { a.rotation = ((a.rotation || 0) + 90) % 360; });
+      });
+    }
+    if (dom.frameAdjustResetBtn) {
+      dom.frameAdjustResetBtn.addEventListener('click', () => {
+        updateActiveSlotAdjust((a) => {
+          a.panX = 0;
+          a.panY = 0;
+          a.zoom = 1;
+          a.rotation = 0;
+          a.flipX = false;
+        });
+        showToast(`frame #${state.adjustSlotIndex + 1} framing reset`);
+      });
+    }
+
+    if (dom.cornerStyleSelector) {
+      dom.cornerStyleSelector.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-corners]');
+        if (!btn) return;
+        state.cornerStyle = btn.dataset.corners === 'rounded' ? 'rounded' : 'sharp';
         markStripChanged();
         invalidateCanvasCache();
         syncStudioControlsUI();
@@ -7250,10 +7739,41 @@
 
     dom.dateStampToggle.addEventListener('change', (e) => {
       state.showDateStamp = e.target.checked;
+      if (dom.dateStampOptions) dom.dateStampOptions.classList.toggle('is-hidden', !state.showDateStamp);
       markStripChanged();
       invalidateCanvasCache();
       renderStudioCanvas();
     });
+    if (dom.customDateInput) {
+      dom.customDateInput.addEventListener('input', (e) => {
+        state.customDateText = e.target.value;
+        markStripChanged();
+        invalidateCanvasCache();
+        renderStudioCanvas();
+      });
+    }
+    if (dom.dateFormatSelector) {
+      dom.dateFormatSelector.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-date-fmt]');
+        if (!btn) return;
+        state.dateFormat = btn.dataset.dateFmt;
+        markStripChanged();
+        invalidateCanvasCache();
+        syncStudioControlsUI();
+        renderStudioCanvas();
+      });
+    }
+    if (dom.datePlacementSelector) {
+      dom.datePlacementSelector.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-date-place]');
+        if (!btn) return;
+        state.datePlacement = btn.dataset.datePlace === 'all' ? 'all' : 'last';
+        markStripChanged();
+        invalidateCanvasCache();
+        syncStudioControlsUI();
+        renderStudioCanvas();
+      });
+    }
     dom.grainToggle.addEventListener('change', (e) => {
       state.showGrain = e.target.checked;
       markStripChanged();
@@ -7283,7 +7803,7 @@
       });
     }
 
-    // Studio Filter Intensity + Reset
+    // Studio Filter Intensity + Fine Tone Sliders + Reset
     dom.filterStrengthSlider.addEventListener('input', (e) => setFilterStrength(e.target.value, true));
     dom.filterStrengthSlider.addEventListener('dblclick', () => setFilterStrength(100, true));
     if (dom.filterStrengthResetBtn) {
@@ -7293,13 +7813,78 @@
       });
     }
 
-    // Studio Stickers + Undo/Redo + Accessible Sliders
+    const bindToneSlider = (el, prop) => {
+      if (!el) return;
+      el.addEventListener('input', (e) => {
+        state[prop] = Number(e.target.value) || 0;
+        updateToneSlidersUI();
+        applyLiveVideoFilterCss();
+        markStripChanged();
+        invalidateCanvasCache();
+        renderStudioCanvas();
+      });
+      el.addEventListener('dblclick', () => {
+        state[prop] = 0;
+        updateToneSlidersUI();
+        applyLiveVideoFilterCss();
+        markStripChanged();
+        invalidateCanvasCache();
+        renderStudioCanvas();
+      });
+    };
+    bindToneSlider(dom.contrastSlider, 'contrast');
+    bindToneSlider(dom.warmthSlider, 'warmth');
+    bindToneSlider(dom.saturationSlider, 'saturation');
+    bindToneSlider(dom.fadeSlider, 'fade');
+    if (dom.resetToneBtn) {
+      dom.resetToneBtn.addEventListener('click', () => {
+        state.contrast = 0;
+        state.warmth = 0;
+        state.saturation = 0;
+        state.fade = 0;
+        updateToneSlidersUI();
+        applyLiveVideoFilterCss();
+        markStripChanged();
+        invalidateCanvasCache();
+        renderStudioCanvas();
+        showToast('fine tone reset');
+      });
+    }
+
+    // Studio Stickers, Freeform Text, Custom Image Upload + Clean Undo/Redo
+    if (dom.textOverlayModeSelector) {
+      dom.textOverlayModeSelector.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-text-mode]');
+        if (!btn) return;
+        state.textOverlayMode = btn.dataset.textMode === 'free' ? 'free' : 'stamp';
+        syncStudioControlsUI();
+      });
+    }
+    if (dom.stampFontSelector) {
+      dom.stampFontSelector.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-stamp-font]');
+        if (!btn) return;
+        state.stampFont = btn.dataset.stampFont;
+        const sel = state.stickers.find((s) => s.id === state.selectedStickerId);
+        if (sel && sel.customText && sel.textMode === 'free') {
+          pushStickerHistory();
+          sel.stampFont = state.stampFont;
+          const dims = measureFreeTextSize(sel.customText, sel.stampFont);
+          sel.w = dims.w;
+          sel.h = dims.h;
+          markStripChanged();
+          renderStudioCanvas();
+        }
+        syncStudioControlsUI();
+      });
+    }
     dom.addCustomStampBtn.addEventListener('click', () => {
-      const txt = dom.customStampInput.value.trim().toUpperCase();
-      if (!txt) {
-        showToast('type a short word to stamp');
+      const raw = dom.customStampInput.value.trim();
+      if (!raw) {
+        showToast('type a short word or phrase');
         return;
       }
+      const txt = state.textOverlayMode === 'stamp' ? raw.toUpperCase().slice(0, 18) : raw.slice(0, 28);
       addStickerToStrip('custom', txt);
       dom.customStampInput.value = '';
     });
@@ -7309,6 +7894,40 @@
         dom.addCustomStampBtn.click();
       }
     });
+    if (dom.editSelectedTextInput) {
+      dom.editSelectedTextInput.addEventListener('focus', () => {
+        state.sliderUndoArmed = true;
+      });
+      dom.editSelectedTextInput.addEventListener('input', (e) => {
+        const sel = state.stickers.find((s) => s.id === state.selectedStickerId);
+        if (!sel || !sel.customText) return;
+        const val = e.target.value;
+        if (!val.trim()) return;
+        if (state.sliderUndoArmed) {
+          pushStickerHistory();
+          state.sliderUndoArmed = false;
+        }
+        sel.customText = sel.textMode === 'stamp' ? val.toUpperCase() : val;
+        const dims = sel.textMode === 'free'
+          ? measureFreeTextSize(sel.customText, sel.stampFont || 'typewriter')
+          : measureCustomStampSize(sel.customText);
+        sel.w = dims.w;
+        sel.h = dims.h;
+        markStripChanged();
+        renderStudioCanvas();
+      });
+      dom.editSelectedTextInput.addEventListener('blur', () => {
+        state.sliderUndoArmed = false;
+      });
+    }
+    if (dom.uploadStickerBtn && dom.stickerFileInput) {
+      dom.uploadStickerBtn.addEventListener('click', () => dom.stickerFileInput.click());
+      dom.stickerFileInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (file) handleCustomStickerImageFile(file);
+        e.target.value = '';
+      });
+    }
 
     if (dom.stickerUndoBtn) dom.stickerUndoBtn.addEventListener('click', undoSticker);
     if (dom.stickerRedoBtn) dom.stickerRedoBtn.addEventListener('click', redoSticker);
@@ -7347,30 +7966,38 @@
       if (state.selectedStickerId) deleteSticker(state.selectedStickerId);
     });
 
-    // Accessible Sticker Size & Rotation Sliders
+    // Accessible Sticker Size & Rotation Sliders (clean undo on actual change, supports keyboard arrows!)
     if (dom.stickerScaleSlider) {
-      dom.stickerScaleSlider.addEventListener('pointerdown', () => {
-        if (state.selectedStickerId) pushStickerHistory();
-      });
+      let scaleHistoryPushed = false;
       dom.stickerScaleSlider.addEventListener('input', (e) => {
         const sel = state.stickers.find((s) => s.id === state.selectedStickerId);
         if (!sel) return;
+        if (!scaleHistoryPushed) {
+          pushStickerHistory();
+          scaleHistoryPushed = true;
+        }
         sel.scale = Math.max(0.35, Math.min(3.0, Number(e.target.value) / 100));
         markStripChanged();
         renderStudioCanvas();
       });
+      dom.stickerScaleSlider.addEventListener('change', () => { scaleHistoryPushed = false; });
+      dom.stickerScaleSlider.addEventListener('blur', () => { scaleHistoryPushed = false; });
     }
     if (dom.stickerRotateSlider) {
-      dom.stickerRotateSlider.addEventListener('pointerdown', () => {
-        if (state.selectedStickerId) pushStickerHistory();
-      });
+      let rotHistoryPushed = false;
       dom.stickerRotateSlider.addEventListener('input', (e) => {
         const sel = state.stickers.find((s) => s.id === state.selectedStickerId);
         if (!sel) return;
+        if (!rotHistoryPushed) {
+          pushStickerHistory();
+          rotHistoryPushed = true;
+        }
         sel.rotation = (Number(e.target.value) * Math.PI) / 180;
         markStripChanged();
         renderStudioCanvas();
       });
+      dom.stickerRotateSlider.addEventListener('change', () => { rotHistoryPushed = false; });
+      dom.stickerRotateSlider.addEventListener('blur', () => { rotHistoryPushed = false; });
     }
 
     dom.clearStickersBtn.addEventListener('click', async () => {
@@ -7389,12 +8016,26 @@
       renderStudioCanvas();
     });
 
-    // Studio Doodle Controls (Pen / Eraser / Undo / Redo / Clear)
+    // Studio Doodle Controls (Marker / Highlighter / Neon / Eraser / Pan / Custom Ink / Undo / Redo / Clear)
     if (dom.doodleToolSelector) {
       dom.doodleToolSelector.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-doodle-tool]');
         if (!btn) return;
         setDoodleTool(btn.dataset.doodleTool);
+        setDoodleMode(true);
+      });
+    }
+    if (dom.customDoodleColorInput) {
+      dom.customDoodleColorInput.addEventListener('input', (e) => {
+        state.customDoodleHex = e.target.value;
+        state.doodleColor = e.target.value;
+        dom.doodleColorSwatches.querySelectorAll('.color-swatch').forEach((el) => {
+          const isCust = el.dataset.doodleHex === 'custom';
+          el.classList.toggle('is-active', isCust);
+          if (isCust) el.style.background = state.customDoodleHex;
+        });
+        if (state.doodleTool === 'eraser' || state.doodleTool === 'pan') setDoodleTool('pen');
+        else updateBrushPreview();
         setDoodleMode(true);
       });
     }
@@ -7484,7 +8125,6 @@
         closeAllPopovers();
         closeSlotActionBar();
         clearSwapMode();
-        closeFlipbookModal();
         closeTogetherModal();
         closeGalleryDrawer();
         closeLightbox();
@@ -7496,6 +8136,15 @@
       if (e.code === 'Space' && state.view === 'booth' && tag !== 'BUTTON') {
         e.preventDefault();
         executeCaptureSequence();
+      } else if (e.code === 'Space' && state.view === 'studio' && !e.repeat && tag !== 'BUTTON') {
+        if (state.studioZoomCurrent > 1.01) {
+          e.preventDefault();
+          state.spacePanActive = true;
+          if (dom.stripCanvas) {
+            dom.stripCanvas.classList.add('is-panning');
+            dom.stripCanvas.classList.remove('is-drawing');
+          }
+        }
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && state.view === 'studio' && state.selectedStickerId) {
         e.preventDefault();
         deleteSticker(state.selectedStickerId);
@@ -7507,6 +8156,24 @@
         } else {
           if (e.shiftKey) redoSticker();
           else undoSticker();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && state.view === 'studio') {
+        e.preventDefault();
+        if (state.doodleMode) {
+          dom.doodleRedoBtn && dom.doodleRedoBtn.click();
+        } else {
+          redoSticker();
+        }
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space' && state.spacePanActive) {
+        state.spacePanActive = false;
+        if (dom.stripCanvas) {
+          const isPanTool = state.doodleMode && state.doodleTool === 'pan';
+          dom.stripCanvas.classList.toggle('is-panning', isPanTool);
+          dom.stripCanvas.classList.toggle('is-drawing', state.doodleMode && !isPanTool);
         }
       }
     });
@@ -7566,6 +8233,31 @@
     dom.joinCodeInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') joinInstantRoom(dom.joinCodeInput.value);
     });
+    if (dom.saveCustomIceBtn && dom.customIceInput) {
+      dom.saveCustomIceBtn.addEventListener('click', () => {
+        const raw = dom.customIceInput.value.trim();
+        if (!raw) {
+          localStorage.removeItem(CUSTOM_ICE_STORAGE_KEY);
+          showToast('using default stun servers');
+          return;
+        }
+        try {
+          const parsed = JSON.parse(raw);
+          if (!Array.isArray(parsed)) throw new Error('Must be JSON array');
+          localStorage.setItem(CUSTOM_ICE_STORAGE_KEY, JSON.stringify(parsed));
+          showToast('saved custom turn / ice servers');
+        } catch (_) {
+          showToast('invalid json — expected an array of ice server objects');
+        }
+      });
+    }
+    if (dom.resetCustomIceBtn && dom.customIceInput) {
+      dom.resetCustomIceBtn.addEventListener('click', () => {
+        localStorage.removeItem(CUSTOM_ICE_STORAGE_KEY);
+        dom.customIceInput.value = '';
+        showToast('reset to default stun servers');
+      });
+    }
     dom.disconnectPeerBtn.addEventListener('click', async () => {
       const ok = await showConfirmModal({
         title: 'leave 2p room',
@@ -7601,6 +8293,7 @@
       revokeGalleryUrls(state.gallery);
       state.gallery = [];
       state.lastSavedStripRevision = -1;
+      state.lastSavedGalleryItemId = null;
       await LocalGalleryDB.clear().catch(() => {});
       renderGalleryUI();
       showToast('local gallery cleared');
@@ -7618,11 +8311,31 @@
         URL.revokeObjectURL(victim.previewUrl);
       }
       state.gallery = state.gallery.filter((g) => g.id !== targetId);
+      if (state.lastSavedGalleryItemId === targetId) {
+        state.lastSavedStripRevision = -1;
+        state.lastSavedGalleryItemId = null;
+      }
       await LocalGalleryDB.delete(targetId).catch(() => {});
       renderGalleryUI();
       closeLightbox();
       showToast('removed from local gallery');
     });
+    if (dom.lightboxEditBtn) {
+      dom.lightboxEditBtn.addEventListener('click', async () => {
+        const item = state.gallery.find((g) => g.id === state.lightboxItemId);
+        if (!item || !item.projectSnapshot) return;
+        const ok = await showConfirmModal({
+          title: 'reopen strip in studio',
+          message: 'load this saved strip into studio for editing? your current unsaved roll will be replaced.',
+          confirmLabel: 'open in studio',
+          danger: false
+        });
+        if (!ok) return;
+        closeLightbox();
+        closeGalleryDrawer();
+        await applySavedProjectSnapshot(item.projectSnapshot, 'loaded strip into studio', true);
+      });
+    }
     dom.lightboxDownloadBtn.addEventListener('click', async () => {
       const item = state.gallery.find((g) => g.id === state.lightboxItemId);
       if (!item) return;
@@ -7700,16 +8413,32 @@
 
     populateDynamicControls();
     bindEvents();
+    loadUserPrefs();
     await loadLocalGallery();
 
-    // Apply initial defaults
+    // Apply initial defaults & restored user preferences cleanly (without triggering redundant saves)
+    state.suppressPersist = true;
     setFilter(state.filterId, false);
     setExposure(state.exposure, false);
     setFilterStrength(state.filterStrength, false);
     updateFlashUI();
     updateBurstPaceUI();
+    updateTimerUI();
+    if (dom.soundIconOn) dom.soundIconOn.classList.toggle('is-hidden', !state.soundEnabled);
+    if (dom.soundIconOff) dom.soundIconOff.classList.toggle('is-hidden', state.soundEnabled);
+    if (dom.cropGuideToggle) dom.cropGuideToggle.checked = state.showCropGuide;
+    if (dom.cropGuideState) dom.cropGuideState.textContent = state.showCropGuide ? 'on' : 'off';
+    if (dom.posePromptToggle) dom.posePromptToggle.checked = state.posePromptsEnabled;
+    if (dom.posePromptState) dom.posePromptState.textContent = state.posePromptsEnabled ? 'on' : 'off';
+    if (dom.rerollPosesBtn) dom.rerollPosesBtn.classList.toggle('is-hidden', !state.posePromptsEnabled);
+    if (dom.customIceInput) {
+      try {
+        dom.customIceInput.value = localStorage.getItem(CUSTOM_ICE_STORAGE_KEY) || '';
+      } catch (_) {}
+    }
     renderFilmTray();
     updateTogetherBadges();
+    state.suppressPersist = false;
 
     // Restore any auto-saved work-in-progress roll from IndexedDB
     await restoreActiveSession();

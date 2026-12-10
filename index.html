@@ -4,8 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#288A3C" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="description" content="snapmatic — minimal private online photo booth with direct peer-to-peer 2-person sessions and zero cloud storage." />
   <title>snapmatic — photo booth</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23288A3C'/%3E%3Crect x='10' y='16' width='44' height='32' rx='5' fill='none' stroke='%23F6EA28' stroke-width='4.5'/%3E%3Ccircle cx='32' cy='32' r='9' fill='none' stroke='%23F6EA28' stroke-width='4.5'/%3E%3Ccircle cx='46' cy='23' r='2.8' fill='%23E32920'/%3E%3C/svg%3E" />
+  <link rel="manifest" href="manifest.json" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -86,7 +90,11 @@
                 <video id="localVideo" class="cam-video is-mirrored" autoplay playsinline muted></video>
                 <span class="pane-badge" id="localPaneBadge">you</span>
                 <div class="crop-guide-frame is-hidden" id="localCropGuide" aria-hidden="true"></div>
-                <button type="button" class="zoom-reset-pill is-hidden" id="zoomResetBtn" title="Tap to reset zoom to 1×" aria-label="Reset camera zoom to 1x">1.0×</button>
+                <div class="zoom-controls is-hidden" id="zoomControls" aria-label="Camera zoom">
+                  <button type="button" class="zoom-step-btn" id="zoomOutBtn" title="Zoom out" aria-label="Zoom out">−</button>
+                  <button type="button" class="zoom-reset-pill" id="zoomResetBtn" title="Tap to reset zoom to 1×" aria-label="Reset camera zoom to 1x">1.0×</button>
+                  <button type="button" class="zoom-step-btn" id="zoomInBtn" title="Zoom in" aria-label="Zoom in">+</button>
+                </div>
               </div>
 
               <div class="cam-pane is-remote" id="remotePane">
@@ -157,9 +165,6 @@
               <span class="countdown-number" id="countdownNumber">3</span>
               <span class="countdown-sub" id="countdownSub">frame 1 of 4</span>
             </div>
-
-            <!-- White Screen Flash -->
-            <div class="flash-overlay" id="flashOverlay" aria-hidden="true"></div>
           </div>
 
           <input type="file" id="photoFileInput" accept="image/*" multiple hidden />
@@ -235,7 +240,8 @@
                 <div class="popover-list" id="timerSelector">
                   <button type="button" class="pop-item is-active" data-timer="auto3"><span class="pop-hand">☞</span> 3s auto</button>
                   <button type="button" class="pop-item" data-timer="auto5"><span class="pop-hand">☞</span> 5s auto</button>
-                  <button type="button" class="pop-item" data-timer="manual"><span class="pop-hand">☞</span> manual</button>
+                  <button type="button" class="pop-item" data-timer="single3"><span class="pop-hand">☞</span> 3s single</button>
+                  <button type="button" class="pop-item" data-timer="manual"><span class="pop-hand">☞</span> instant</button>
                 </div>
                 <div class="popover-divider"></div>
                 <label class="pop-toggle-row">
@@ -339,7 +345,12 @@
             <button type="button" class="util-link" id="studioMoreBtn" data-popover-trigger="studioMorePopover" aria-expanded="false" aria-label="More studio actions">more ▾</button>
             <div class="dock-popover dock-popover-down is-hidden" id="studioMorePopover" role="menu">
               <div class="popover-list">
-                <button type="button" class="pop-action-btn is-hidden" id="syncStyleBtn">☞ sync style to friend</button>
+                <label class="pop-toggle-row is-hidden" id="liveSyncStyleWrap">
+                  <span>live sync 2p</span>
+                  <input type="checkbox" id="liveSyncStyleToggle" />
+                  <span class="pop-toggle-state" id="liveSyncStyleState">off</span>
+                </label>
+                <button type="button" class="pop-action-btn is-hidden" id="syncStyleBtn">☞ sync all to friend</button>
                 <button type="button" class="pop-action-btn is-hidden" id="resyncFramesBtn">↻ sync hd frames</button>
                 <div class="popover-divider is-hidden" id="studioMore2pDivider"></div>
                 <button type="button" class="pop-action-btn" id="resetStudioBtn">↺ reset edits</button>
@@ -358,9 +369,12 @@
             <button type="button" class="btn-red btn-xs" id="exportPopoverBtn" data-popover-trigger="exportPopover" aria-expanded="false">export ▾</button>
             <div class="dock-popover dock-popover-down dock-popover-right is-hidden" id="exportPopover" role="menu">
               <div class="popover-list">
-                <button type="button" class="pop-action-btn" id="downloadPngBtn">☞ download png</button>
-                <button type="button" class="pop-action-btn" id="exportFlipbookBtn">☞ animated flipbook</button>
+                <button type="button" class="pop-action-btn" id="downloadPngBtn">☞ strip png (lossless)</button>
+                <button type="button" class="pop-action-btn" id="downloadJpgBtn">☞ strip jpg (light)</button>
+                <button type="button" class="pop-action-btn" id="exportStoryCardBtn">☞ 9:16 story card</button>
                 <button type="button" class="pop-action-btn" id="exportPrintSheetBtn">☞ 4×6 print sheet</button>
+                <div class="popover-divider"></div>
+                <button type="button" class="pop-action-btn" id="exportIndividualBtn">☞ individual photos</button>
               </div>
             </div>
           </div>
@@ -413,6 +427,61 @@
                 <button type="button" class="seg-btn" data-studio-split="stack">stack</button>
                 <button type="button" class="seg-btn" data-studio-split="alternate">alternate</button>
               </div>
+              <div class="mt-8">
+                <div class="slider-header">
+                  <span class="tool-label">2p light balance (you ⇄ friend)</span>
+                  <div class="slider-val-actions">
+                    <span class="slider-value" id="partnerBalanceValue">0</span>
+                    <button type="button" class="reset-text-btn is-hidden" id="partnerBalanceResetBtn">reset</button>
+                  </div>
+                </div>
+                <div class="range-track-wrap">
+                  <input type="range" id="partnerBalanceSlider" class="minimal-range" min="-35" max="35" value="0" />
+                  <span class="range-zero-tick range-zero-mid" aria-hidden="true"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="tool-group" id="frameAdjustGroup">
+              <div class="tool-row-head">
+                <span class="tool-label">adjust photo framing</span>
+                <button type="button" class="reset-text-btn is-hidden" id="frameAdjustResetBtn">reset frame</button>
+              </div>
+              <div class="segmented-group" id="frameAdjustSelector"></div>
+              <div class="frame-adjust-controls is-hidden mt-8" id="frameAdjustControls">
+                <div class="sticker-sliders">
+                  <div class="sticker-slider-col">
+                    <div class="slider-header">
+                      <span class="tool-label">zoom</span>
+                      <span class="slider-value" id="slotZoomValue">1.0×</span>
+                    </div>
+                    <input type="range" id="slotZoomSlider" class="minimal-range" min="100" max="250" value="100" />
+                  </div>
+                  <div class="sticker-slider-col">
+                    <div class="slider-header">
+                      <span class="tool-label">pan x</span>
+                      <span class="slider-value" id="slotPanXValue">0%</span>
+                    </div>
+                    <input type="range" id="slotPanXSlider" class="minimal-range" min="-50" max="50" value="0" />
+                  </div>
+                </div>
+                <div class="sticker-sliders mt-8">
+                  <div class="sticker-slider-col">
+                    <div class="slider-header">
+                      <span class="tool-label">pan y</span>
+                      <span class="slider-value" id="slotPanYValue">0%</span>
+                    </div>
+                    <input type="range" id="slotPanYSlider" class="minimal-range" min="-50" max="50" value="0" />
+                  </div>
+                  <div class="sticker-slider-col frame-adjust-btns-col">
+                    <span class="tool-label">orient</span>
+                    <div class="segmented-group">
+                      <button type="button" class="seg-btn" id="slotFlipBtn">flip</button>
+                      <button type="button" class="seg-btn" id="slotRotateBtn">90°</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div class="tool-group">
@@ -424,6 +493,14 @@
             <div class="tool-group">
               <span class="tool-label">pattern</span>
               <div class="pattern-grid" id="framePatternList"></div>
+            </div>
+
+            <div class="tool-group">
+              <span class="tool-label">photo corners</span>
+              <div class="segmented-group" id="cornerStyleSelector">
+                <button type="button" class="seg-btn is-active" data-corners="sharp">sharp</button>
+                <button type="button" class="seg-btn" data-corners="rounded">rounded</button>
+              </div>
             </div>
 
             <div class="tool-group">
@@ -466,6 +543,20 @@
                   <span>booth hallmark</span>
                 </label>
               </div>
+              <div class="date-stamp-options mt-8" id="dateStampOptions">
+                <div class="inline-form">
+                  <input type="text" id="customDateInput" class="minimal-input" maxlength="16" placeholder="auto date (e.g. '26 12 10)" />
+                </div>
+                <div class="segmented-group mt-8" id="dateFormatSelector">
+                  <button type="button" class="seg-btn is-active" data-date-fmt="retro">'yy mm dd</button>
+                  <button type="button" class="seg-btn" data-date-fmt="dots">mm.dd.yy</button>
+                  <button type="button" class="seg-btn" data-date-fmt="iso">yyyy-mm-dd</button>
+                </div>
+                <div class="segmented-group mt-8" id="datePlacementSelector">
+                  <button type="button" class="seg-btn is-active" data-date-place="last">last frame</button>
+                  <button type="button" class="seg-btn" data-date-place="all">all frames</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -500,17 +591,73 @@
                 <span class="range-zero-tick" aria-hidden="true"></span>
               </div>
             </div>
+
+            <div class="tool-group">
+              <div class="tool-row-head">
+                <span class="tool-label">fine tone</span>
+                <button type="button" class="reset-text-btn is-hidden" id="resetToneBtn">reset tone</button>
+              </div>
+              <div class="tone-sliders">
+                <div>
+                  <div class="slider-header">
+                    <span class="tool-label">contrast</span>
+                    <span class="slider-value" id="contrastValue">0</span>
+                  </div>
+                  <div class="range-track-wrap">
+                    <input type="range" id="contrastSlider" class="minimal-range" min="-40" max="40" value="0" />
+                    <span class="range-zero-tick range-zero-mid" aria-hidden="true"></span>
+                  </div>
+                </div>
+                <div>
+                  <div class="slider-header">
+                    <span class="tool-label">warmth</span>
+                    <span class="slider-value" id="warmthValue">0</span>
+                  </div>
+                  <div class="range-track-wrap">
+                    <input type="range" id="warmthSlider" class="minimal-range" min="-40" max="40" value="0" />
+                    <span class="range-zero-tick range-zero-mid" aria-hidden="true"></span>
+                  </div>
+                </div>
+                <div>
+                  <div class="slider-header">
+                    <span class="tool-label">saturation</span>
+                    <span class="slider-value" id="saturationValue">0</span>
+                  </div>
+                  <div class="range-track-wrap">
+                    <input type="range" id="saturationSlider" class="minimal-range" min="-50" max="50" value="0" />
+                    <span class="range-zero-tick range-zero-mid" aria-hidden="true"></span>
+                  </div>
+                </div>
+                <div>
+                  <div class="slider-header">
+                    <span class="tool-label">film fade</span>
+                    <span class="slider-value" id="fadeValue">0</span>
+                  </div>
+                  <input type="range" id="fadeSlider" class="minimal-range" min="0" max="40" value="0" />
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- TAB: STICKERS -->
           <div class="studio-tab-panel" id="panel-stickers">
             <div class="tool-group">
               <div class="tool-row-head">
-                <span class="tool-label">custom text stamp</span>
+                <span class="tool-label">text &amp; stamps</span>
                 <div class="stamp-style-row" id="stampStylePicker" role="group" aria-label="Stamp color style"></div>
               </div>
+              <div class="segmented-group mb-8" id="textOverlayModeSelector">
+                <button type="button" class="seg-btn is-active" data-text-mode="stamp">boxed stamp</button>
+                <button type="button" class="seg-btn" data-text-mode="free">free text</button>
+              </div>
+              <div class="segmented-group mb-8 is-hidden" id="stampFontSelector">
+                <button type="button" class="seg-btn is-active" data-stamp-font="typewriter">mono</button>
+                <button type="button" class="seg-btn" data-stamp-font="serif">serif</button>
+                <button type="button" class="seg-btn" data-stamp-font="handwritten">script</button>
+                <button type="button" class="seg-btn" data-stamp-font="stamp">bold</button>
+              </div>
               <div class="inline-form">
-                <input type="text" id="customStampInput" class="minimal-input" maxlength="16" placeholder="type a word..." />
+                <input type="text" id="customStampInput" class="minimal-input" maxlength="28" placeholder="type a word or phrase..." />
                 <button type="button" class="btn-yellow btn-xs" id="addCustomStampBtn">add</button>
               </div>
             </div>
@@ -519,6 +666,9 @@
               <div class="tool-row-head">
                 <span class="tool-label">selected sticker</span>
                 <button type="button" class="reset-text-btn" id="stickerResetTransformBtn">reset pose</button>
+              </div>
+              <div class="inline-form mb-8 is-hidden" id="editSelectedTextWrap">
+                <input type="text" id="editSelectedTextInput" class="minimal-input" maxlength="28" placeholder="edit text..." />
               </div>
               <div class="segmented-group">
                 <button type="button" class="seg-btn" id="stickerBringFrontBtn">front</button>
@@ -549,11 +699,13 @@
               <div class="tool-row-head">
                 <span class="tool-label">stickers</span>
                 <div class="inline-mini-actions">
+                  <button type="button" class="quiet-link" id="uploadStickerBtn">+ image</button>
                   <button type="button" class="quiet-link" id="stickerUndoBtn" disabled>undo</button>
                   <button type="button" class="quiet-link" id="stickerRedoBtn" disabled>redo</button>
                   <button type="button" class="quiet-link" id="clearStickersBtn">clear</button>
                 </div>
               </div>
+              <input type="file" id="stickerFileInput" accept="image/*" hidden />
               <div class="sticker-grid" id="stickerGrid"></div>
             </div>
           </div>
@@ -563,14 +715,18 @@
             <div class="doodle-head-row">
               <div class="segmented-group doodle-tool-seg" id="doodleToolSelector">
                 <button type="button" class="seg-btn is-active" data-doodle-tool="pen">marker</button>
+                <button type="button" class="seg-btn" data-doodle-tool="highlighter">glow</button>
+                <button type="button" class="seg-btn" data-doodle-tool="neon">neon</button>
                 <button type="button" class="seg-btn" data-doodle-tool="eraser">eraser</button>
+                <button type="button" class="seg-btn" data-doodle-tool="pan">pan</button>
               </div>
             </div>
-            <p class="doodle-gesture-tip">1 finger draws · 2 fingers zoom &amp; pan strip</p>
+            <p class="doodle-gesture-tip">1 finger draws · 2 fingers (or space+drag) zoom &amp; pan</p>
 
             <div class="tool-group">
               <span class="tool-label">ink</span>
-              <div class="swatch-grid" id="doodleColorSwatches"></div>
+              <div class="swatch-grid swatch-grid-10" id="doodleColorSwatches"></div>
+              <input type="color" id="customDoodleColorInput" value="#F6EA28" hidden />
             </div>
 
             <div class="tool-group">
@@ -683,6 +839,17 @@
             </div>
             <p class="conn-status" id="joinStatusMsg"></p>
           </div>
+
+          <details class="advanced-ice-details">
+            <summary class="advanced-ice-summary">advanced: custom turn / ice servers (strict nat)</summary>
+            <div class="advanced-ice-body">
+              <textarea id="customIceInput" class="minimal-textarea" rows="3" placeholder='[{"urls":"turn:example.com:3478","username":"u","credential":"p"}]'></textarea>
+              <div class="room-share-actions">
+                <button type="button" class="btn-outline btn-xs" id="saveCustomIceBtn">save servers</button>
+                <button type="button" class="quiet-link" id="resetCustomIceBtn">reset default</button>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="conn-panel" id="connTab-manual">
@@ -758,46 +925,10 @@
         <span id="lightboxMeta" class="lightbox-meta"></span>
         <div class="lightbox-actions">
           <button type="button" class="quiet-link" id="lightboxDeleteBtn">delete</button>
+          <button type="button" class="btn-yellow btn-xs is-hidden" id="lightboxEditBtn">edit</button>
           <button type="button" class="btn-outline btn-xs" id="lightboxShareBtn">share</button>
           <button type="button" class="btn-red btn-xs" id="lightboxDownloadBtn">download</button>
         </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- ==================== ANIMATED FLIPBOOK PREVIEW MODAL ==================== -->
-  <div class="modal-backdrop is-hidden" id="flipbookModal" role="dialog" aria-modal="true" aria-labelledby="flipbookModalTitle">
-    <div class="minimal-modal flipbook-modal">
-      <div class="modal-header">
-        <div>
-          <h2 id="flipbookModalTitle">animated flipbook</h2>
-          <p class="modal-subtitle">100% local · preview &amp; save as gif or video</p>
-        </div>
-        <button type="button" class="modal-close-btn" id="closeFlipbookModalBtn" aria-label="Close">×</button>
-      </div>
-
-      <div class="flipbook-stage">
-        <canvas id="flipbookPreviewCanvas" width="720" height="1280" aria-label="Live animated flipbook preview"></canvas>
-      </div>
-
-      <div class="notice-box is-hidden" id="flipbookSingleFrameNote">
-        polaroid has 1 frame — capture 2+ shots in another layout for animated motion.
-      </div>
-
-      <div class="flipbook-controls">
-        <div class="segmented-group" id="flipbookSpeedSelector" role="group" aria-label="Flipbook playback speed">
-          <button type="button" class="seg-btn" data-speed="800">slow</button>
-          <button type="button" class="seg-btn is-active" data-speed="500">classic</button>
-          <button type="button" class="seg-btn" data-speed="300">snappy</button>
-        </div>
-
-        <div class="flipbook-actions">
-          <button type="button" class="btn-yellow btn-sm" id="flipbookSaveGifBtn">☞ save gif</button>
-          <button type="button" class="btn-red btn-sm" id="flipbookSaveVideoBtn">record video</button>
-          <button type="button" class="btn-outline btn-sm is-hidden" id="flipbookVideoReadyBtn">☞ download video</button>
-        </div>
-
-        <p class="conn-status flipbook-status" id="flipbookStatus">ready — gif works everywhere · video fits ig stories</p>
       </div>
     </div>
   </div>
@@ -817,6 +948,9 @@
       </div>
     </div>
   </div>
+
+  <!-- ==================== FULL-SCREEN ILLUMINATING FLASH ==================== -->
+  <div class="flash-overlay" id="flashOverlay" aria-hidden="true"></div>
 
   <!-- ==================== TOASTS ==================== -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
